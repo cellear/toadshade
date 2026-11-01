@@ -180,7 +180,8 @@ def test_rich_text_block(root):
 
 def test_code_block_keeps_whitespace_and_renders_preformatted(root):
     code = by_type(bundle(root, "notes/first-walk"), "code")[0]
-    assert code["props"]["code"] == "ls -la\necho done"
+    assert code["props"]["body"] == "ls -la\necho done"      # the struct's `code` key, as the body
+    assert code["props"]["format"] == "text/plain" and "code" not in code["props"]
     assert code["props"]["language"] == "bash"
     assert code["props"]["body_html"] == '<pre><code class="language-bash">ls -la\necho done</code></pre>'
     markdown = (root / "notes/first-walk/first-walk.md").read_text(encoding="utf-8")
@@ -188,6 +189,7 @@ def test_code_block_keeps_whitespace_and_renders_preformatted(root):
     assert "**code:**" not in markdown and "body_html" not in markdown
     html = (root / "notes/first-walk/first-walk.html").read_text(encoding="utf-8")
     assert "<pre><code>ls -la\necho done</code></pre>" in html
+    assert html.count("echo done") == 1  # shown once, not again in the details list
 
 
 def test_quote_image_html_and_plain_blocks(root):

@@ -618,8 +618,14 @@ class _WagtailBundleBuilder:
             elif key == "alt_text":
                 continue  # folded into the image reference above
             elif key in CODE_KEYS and isinstance(item, str):
+                # The code *is* this block's body. Written as `body` (the one
+                # prop name the preview shows as prose rather than as a details
+                # row) with `format: text/plain`, plus a `<pre>` body_html so the
+                # preview keeps the whitespace. SPEC section 5 has no
+                # preformatted-text convention of its own; this is the workaround.
                 code = item.replace("\r\n", "\n")
-                props[key] = code
+                props["body"] = code
+                props["format"] = "text/plain"
                 language = next((value[k] for k in LANGUAGE_KEYS if value.get(k)), "")
                 cls = f' class="language-{html.escape(str(language))}"' if language else ""
                 props["body_html"] = f"<pre><code{cls}>{html.escape(code)}</code></pre>"
@@ -703,12 +709,12 @@ def wagtail_markdown(draft: BundleDraft) -> str:
         for component in components:
             component = dict(component)
             props = {k: v for k, v in (component.get("props") or {}).items() if k not in NOT_FOR_REVIEWERS}
-            code_key = next((k for k in CODE_KEYS if isinstance(props.get(k), str)), None)
-            if code_key:
-                language = next((props.pop(k) for k in list(LANGUAGE_KEYS) if props.get(k)), "")
+            original = component.get("props") or {}
+            if original.get("format") == "text/plain" and isinstance(props.get("body"), str):
+                language = next((original[k] for k in LANGUAGE_KEYS if original.get(k)), "")
                 for k in LANGUAGE_KEYS:
                     props.pop(k, None)
-                props["body"] = f"```{language}\n{props.pop(code_key)}\n```"
+                props["body"] = f"```{language}\n{props['body']}\n```"
             if component.get("label") and not (props.get("heading") or props.get("title")):
                 props = {"heading": component["label"], **props}
             component["props"] = props

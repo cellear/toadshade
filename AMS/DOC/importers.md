@@ -544,7 +544,7 @@ assumed to `meta.block_kinds`:
 |---|---|---|
 | string containing tags | rich text | `body` (Markdown), `body_html` (Draftail's `data-block-key` stripped; `<a linktype="page">`, `<a linktype="document">`, `<embed embedtype="image">` expanded), `format: wagtail-richtext`; embedded images also become `image` children in an `images` slot |
 | other string | text | `body` |
-| dict | struct | one prop per key; a key named `image` holding an integer is an image reference (`alt_text` folds into it, `decorative` keeps an empty alt); a key named `code` also gets a `body_html` `<pre><code>` so the preview keeps whitespace; a string value with tags is converted like rich text |
+| dict | struct | one prop per key; a key named `image` holding an integer is an image reference (`alt_text` folds into it, `decorative` keeps an empty alt); a key named `code` is written as `body` with `format: text/plain` and a `<pre><code>` `body_html`, the one rename the exporter makes, because the preview would otherwise print the code twice (once as the `<pre>`, once collapsed in the details list); a string value with tags is converted like rich text |
 | list of blocks (StreamBlock or ListBlock) | stream | children in an `items` slot |
 | other list | list | `items` prop |
 
