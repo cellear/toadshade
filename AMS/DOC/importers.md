@@ -253,7 +253,10 @@ another fielded entity type means adding one entry there.
 | label, scalar fields, content base columns | props on that component |
 | bookkeeping base columns (`uid`, `promote`, `sticky`, user account columns, term `weight`) | the bundle's `meta`: kept, but not shown as page content |
 | a media item's thumbnail | a `thumbnail` asset, unless it is the item's own image file |
-| formatted text (`text`, `text_long`, `text_with_summary`) | a `text` child in a slot named after the field: Markdown in `body`, the untouched HTML in `body_html`, plus `format` and `summary` |
+| formatted text (`text`, `text_long`, `text_with_summary`) | a `text` child in a slot named after the field: Markdown in `body`, the HTML in `body_html`, plus `format` and `summary` |
+| text formats whose filters turn text into HTML (`filter_html_escape`, `filter_url`, `filter_autop`: `plain_text`, `restricted_html`) | applied first, read from `filter.format.*`, so `body_html` is what the site renders and `body` keeps its paragraphs; formats without them (`basic_html`, `full_html`) leave the stored markup untouched |
+| `<iframe>` embeds in body HTML | a `[title](src)` link in `body`; the address as a `video_url` prop (YouTube, Vimeo) or `embed_url` (anything else); the preview's sanitizer drops the iframe itself |
+| `comment` fields (the thread's open/closed/hidden setting) | the bundle's `meta`, keyed by field name; dropped on embedded paragraphs and media |
 | image / file fields | `image` / `file` children with a `$asset` reference; a file missing from disk becomes an `image_url` / `file_url` string |
 | Paragraphs, media | embedded as `paragraph-{bundle}` / `media-{bundle}` children, recursively |
 | references to nodes, terms, users | the target's URL as a string prop, e.g. `field_tags: ["/tags/ferns"]` |
@@ -308,6 +311,10 @@ A `sqlite:///site.db` URL needs no extra. The tests run that way, against
   item that would make a full round trip through Canvas possible.
 - No Drupal 7. (Backdrop, below, is a Drupal 7 fork and shows most of what
   a Drupal 7 reader would need.)
+- Only the three text-to-HTML filters are reimplemented. Filters that
+  restrict or decorate HTML (`filter_html`'s allowed tags, `filter_caption`,
+  `filter_align`, `filter_html_image_secure`) are not applied; `body_html`
+  carries their `data-caption` / `data-align` attributes as stored.
 
 
 ---
@@ -506,4 +513,4 @@ tests run against `tests/fixtures/wordpress.wxr.xml` and
 - Phase 2: reading the WordPress database directly. Also not read: comments
   (counted in `meta`), menus, widgets, site options.
 
-Last updated: 2026-09-13 by claude
+Last updated: 2026-10-31 by claude

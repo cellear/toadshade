@@ -126,9 +126,10 @@ class _MarkdownWriter(HTMLParser):
     plain text; the untouched HTML is kept alongside for anything lost here.
     """
 
-    def __init__(self, image=None):
+    def __init__(self, image=None, embed=None):
         super().__init__(convert_charrefs=True)
         self.image = image          # callback(src, alt) -> src to write
+        self.embed = embed          # callback(src, title) -> Markdown for an <iframe>, or None
         self.blocks: list = []      # (markdown, is_list_item)
         self.parts: list = []
         self.prefix = ""
@@ -190,6 +191,13 @@ class _MarkdownWriter(HTMLParser):
                 src = self.image(src, alt)
             if src:
                 self.parts.append(f"![{alt}]({src})")
+        elif tag == "iframe":
+            # An embed (a video player, a map) has no text of its own. The
+            # caller decides what stands in for it; by default it vanishes.
+            src = attrs.get("src") or ""
+            text = self.embed(src, attrs.get("title") or "") if src and self.embed else None
+            if text:
+                self.parts.append(text)
         elif tag in INLINE and not self.pre:
             self.parts.append(INLINE[tag])
         elif tag in BLOCKS:
@@ -242,13 +250,15 @@ class _MarkdownWriter(HTMLParser):
         self.flush()
 
 
-def html_to_markdown(html: str, image=None) -> str:
+def html_to_markdown(html: str, image=None, embed=None) -> str:
     """HTML in, Markdown out. Consecutive list items are kept on adjacent lines.
 
     `image(src, alt)` is called for every <img> and returns the src to write,
     which is how an inline image gets repointed at its copy in `assets/`.
+    `embed(src, title)` is called for every <iframe> and returns the Markdown
+    that stands in for it (a link, say), or None to drop it.
     """
-    writer = _MarkdownWriter(image)
+    writer = _MarkdownWriter(image, embed)
     try:
         writer.feed(html or "")
         writer.close()
@@ -260,6 +270,106 @@ def html_to_markdown(html: str, image=None) -> str:
             out.append("\n" if item and writer.blocks[i - 1][1] else "\n\n")
         out.append(text)
     return "".join(out)
+
+
+# --------------------------------------------------------------------------
+# 2b. Text format filters that change what the stored text *means*
+# --------------------------------------------------------------------------
+#
+# A Drupal text format is a list of filters applied at render time. Most only
+# restrict or decorate HTML, but three turn non-HTML into HTML, and a body
+# stored under such a format is not HTML until they have run: `plain_text`
+# keeps "two newlines" as its paragraph break, and a `<b>` typed into it is
+# literal text. Those three are reimplemented here, in Drupal's order, so
+# that `body_html` is what the site shows and `body` keeps its paragraphs.
+# Everything else (allowed tags, captions, alignment) is left to the HTML.
+
+BLOCK_START = re.compile(
+    r"^\s*<(p|div|section|article|blockquote|pre|table|ul|ol|dl|h[1-6]|hr|figure|iframe)\b", re.I
+)
+URL = re.compile(r"(?<![\w\"'=/])((?:https?://|www\.)[^\s<>\"']+)")
+URL_TRAILING = ".,;:!?)]}'\""
+TAG_SPLIT = re.compile(r"(<[^>]*>)")
+
+
+def html_escape(text: str) -> str:
+    """Drupal's `filter_html_escape`: tags typed into plain text stay visible."""
+    return (text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            .replace('"', "&quot;").replace("'", "&#039;"))
+
+
+def autop(text: str) -> str:
+    """Drupal's `filter_autop`, the short version: blank lines separate
+    paragraphs, single newlines become <br>, chunks that already start with a
+    block element are left alone."""
+    text = (text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not text:
+        return ""
+    out = []
+    for chunk in re.split(r"\n{2,}", text):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        if BLOCK_START.match(chunk):
+            out.append(chunk)
+        else:
+            out.append("<p>" + chunk.replace("\n", "<br>\n") + "</p>")
+    return "\n".join(out)
+
+
+def linkify(html: str) -> str:
+    """Drupal's `filter_url`, the short version: bare http(s):// and www.
+    addresses in text become links. Text already inside <a> is left alone, and
+    nothing inside a tag is touched."""
+    out, in_link = [], 0
+    for token in TAG_SPLIT.split(html or ""):
+        if token.startswith("<"):
+            lowered = token.lower()
+            if lowered.startswith("<a ") or lowered == "<a>":
+                in_link += 1
+            elif lowered.startswith("</a"):
+                in_link = max(0, in_link - 1)
+            out.append(token)
+        elif in_link or not token:
+            out.append(token)
+        else:
+            out.append(URL.sub(_link_match, token))
+    return "".join(out)
+
+
+def _link_match(match) -> str:
+    url = match.group(1)
+    trailing = ""
+    while url and url[-1] in URL_TRAILING:
+        trailing, url = url[-1] + trailing, url[:-1]
+    href = url if url.lower().startswith("http") else f"http://{url}"
+    return f'<a href="{href}">{url}</a>{trailing}'
+
+
+#: Filter ids that turn stored text into HTML, in the order Drupal runs them.
+TEXT_TO_HTML_FILTERS = (
+    ("filter_html_escape", html_escape),
+    ("filter_url", linkify),
+    ("filter_autop", autop),
+)
+
+
+def render_text_format(text: str, enabled_filters) -> str:
+    """Apply the text-to-HTML filters a format enables. A format with none of
+    them (basic_html, full_html) returns the text unchanged."""
+    enabled = set(enabled_filters or ())
+    for filter_id, function in TEXT_TO_HTML_FILTERS:
+        if filter_id in enabled:
+            text = function(text)
+    return text
+
+
+VIDEO_HOST = re.compile(r"(^|\.)(youtube(-nocookie)?\.com|youtu\.be|vimeo\.com)$", re.I)
+
+
+def is_video_url(url: str) -> bool:
+    host = (urlparse(url or "").hostname or "").lower()
+    return bool(VIDEO_HOST.search(host))
 
 
 # --------------------------------------------------------------------------
@@ -432,6 +542,21 @@ class DrupalDatabase:
         return {
             row["name"]: php_unserialize(row["data"])
             for row in rows if row["name"].startswith(prefix)
+        }
+
+    def text_format_filters(self, format_name) -> set:
+        """The ids of the filters a text format enables, from
+        `filter.format.{name}`. Empty for an unknown or missing format, which
+        leaves the stored text exactly as it is."""
+        if not format_name:
+            return set()
+        config = self.config(f"filter.format.{format_name}") or {}
+        filters = config.get("filters") or {}
+        if not isinstance(filters, dict):
+            return set()
+        return {
+            filter_id for filter_id, settings in filters.items()
+            if not isinstance(settings, dict) or settings.get("status", True) in (True, 1, "1")
         }
 
     def field_definitions(self, entity_type: str, bundle: str) -> list:
@@ -701,7 +826,9 @@ class _BundleBuilder:
         self.exporter = exporter
         self.count = 0
         self.assets: dict = {}       # bundle path -> bytes
+        self.meta: dict = {}         # settings that describe the page, not its content
         self._by_source: dict = {}   # file on disk -> bundle path
+        self._depth = 0              # 1 while building the page's own component
 
     def next_id(self) -> str:
         self.count += 1
@@ -710,6 +837,13 @@ class _BundleBuilder:
     # -- components -------------------------------------------------------
 
     def component(self, record: dict) -> dict:
+        self._depth += 1
+        try:
+            return self._component(record)
+        finally:
+            self._depth -= 1
+
+    def _component(self, record: dict) -> dict:
         desc = self.exporter.descriptors[record["entity_type"]]
         component = {"id": self.next_id(), "type": f"{record['entity_type']}-{record['bundle']}"}
         props: dict = {}
@@ -764,6 +898,15 @@ class _BundleBuilder:
             return
         single = field["cardinality"] == 1
 
+        if field_type == "comment":
+            # A comment field holds the thread's settings (open, closed,
+            # hidden), not anything a reader sees. The page's settings go to
+            # meta; an embedded paragraph's are dropped with the rest of its
+            # bookkeeping.
+            if self._depth == 1:
+                settings = [self.scalar(field_type, v) for v in values]
+                self.meta[name] = settings[0] if single else settings
+            return
         if field_type in TEXT_TYPES:
             slots[name] = [self.text(v, field["label"]) for v in values]
         elif field_type in FILE_TYPES:
@@ -817,16 +960,39 @@ class _BundleBuilder:
 
     def text(self, value: dict, label: str) -> dict:
         component = {"id": self.next_id(), "type": "text", "label": label}
-        html = value.get("value") or ""
+        # What the site shows: the stored text after the filters that turn it
+        # into HTML (plain_text's paragraphs and links). For an HTML format
+        # nothing changes and body_html is the stored markup, untouched.
+        html = render_text_format(
+            value.get("value") or "",
+            self.exporter.db.text_format_filters(value.get("format")),
+        )
         images: list = []
+        embeds: list = []
+
+        def embed(src, title):
+            embeds.append(src)
+            return f"[{title or 'Embedded content'}]({src})"
+
         props = {
-            "body": html_to_markdown(html, image=lambda src, alt: self.inline_image(src, alt, images)),
+            "body": html_to_markdown(
+                html, image=lambda src, alt: self.inline_image(src, alt, images), embed=embed,
+            ),
             "body_html": html,
         }
         if value.get("format"):
             props["format"] = value["format"]
         if value.get("summary"):
             props["summary"] = value["summary"]
+        # An <iframe> is dropped by the preview's sanitizer (SPEC §5), so its
+        # address is kept as a prop: `video_url` for a video host, which the
+        # renderer shows as a play link, `embed_url` for anything else.
+        videos = [src for src in embeds if is_video_url(src)]
+        others = [src for src in embeds if not is_video_url(src)]
+        if videos:
+            props["video_url" if len(videos) == 1 else "video_urls"] = videos[0] if len(videos) == 1 else videos
+        if others:
+            props["embed_url" if len(others) == 1 else "embed_urls"] = others[0] if len(others) == 1 else others
         component["props"] = props
         if images:
             component["slots"] = {"images": images}
@@ -1002,6 +1168,9 @@ class DrupalToToadshade(Exporter):
         }
         for column in (*META_COLUMNS, *self.descriptors[record["entity_type"]].get("meta", ())):
             meta[column] = base_value(record, column)
+        # Field-level settings the builder set aside (comment settings, say).
+        for key, value in builder.meta.items():
+            meta.setdefault(key, value)
         meta = {k: v for k, v in meta.items() if v is not None}
 
         title = record.get("label") or f"{record['bundle']} {record['id']}"

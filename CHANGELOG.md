@@ -23,7 +23,13 @@ generalized into a format with no Drupal in it.
 - **`drupal-to-toadshade`** — Drupal 10/11 nodes, terms and users, read
   straight from the database (MySQL via the `drupal` extra, or SQLite).
   Paragraphs and media embedded, files copied into `assets/`, bundles filed
-  by path alias, with `--sections` for sites whose URLs are flat.
+  by path alias, with `--sections` for sites whose URLs are flat. Text
+  formats are honoured: a body stored under a format that enables
+  `filter_autop`, `filter_url` or `filter_html_escape` (`plain_text`,
+  `restricted_html`) is turned into HTML the way the site shows it, so its
+  paragraphs and links survive; HTML formats are left untouched. `<iframe>`
+  embeds become a link in `body` plus a `video_url` (YouTube, Vimeo) or
+  `embed_url` prop. A `comment` field's settings go to `meta`, not the page.
 - **`backdrop-to-toadshade`** — Backdrop CMS 1.x nodes, terms and users, from
   the database plus the JSON config directory (`--config-dir`, or the
   `config_active` table). MySQL via the `backdrop` extra, or SQLite. Its
