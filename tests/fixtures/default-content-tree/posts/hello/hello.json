@@ -1,0 +1,105 @@
+{
+  "toadshade": "0.1",
+  "slug": "hello",
+  "title": "Hello",
+  "alias": "/posts/hello",
+  "components": [
+    {
+      "id": "s1",
+      "type": "node-post",
+      "props": {
+        "title": "Hello",
+        "field_people": [
+          "/people/ann"
+        ],
+        "field_gig": "/gigs/first-gig",
+        "field_related": "/posts/markdown-only",
+        "field_url": "https://example.com/",
+        "field_listing": "/photos"
+      },
+      "slots": {
+        "body": [
+          {
+            "id": "s2",
+            "type": "text",
+            "label": "Body",
+            "props": {
+              "body": "Hello from the ![](assets/photo-1.png) band.",
+              "body_html": "<p>Hello from the <img alt=\"\" data-file-id=\"7\" src=\"/files/inline-images/photo_1.png\" /> band. See <a href=\"/people/ann\">Ann</a> and <a href=\"/photos\">photos</a>.</p>\r\n",
+              "format": "filtered_html"
+            },
+            "slots": {
+              "images": [
+                {
+                  "id": "s3",
+                  "type": "image",
+                  "props": {
+                    "image": {
+                      "$asset": "assets/photo-1.png",
+                      "alt": ""
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "field_photo": [
+          {
+            "id": "s4",
+            "type": "image",
+            "label": "Photo",
+            "props": {
+              "image": {
+                "$asset": "assets/flyer.png",
+                "alt": "Flyer again",
+                "title": "Same flyer, other bundle"
+              },
+              "width": 1,
+              "height": 1
+            }
+          },
+          {
+            "id": "s5",
+            "type": "image",
+            "label": "Photo",
+            "props": {
+              "image": {
+                "$asset": "assets/other.png",
+                "alt": "Another"
+              },
+              "width": 1,
+              "height": 1
+            }
+          }
+        ],
+        "field_notes": [
+          {
+            "id": "s6",
+            "type": "file",
+            "label": "Notes",
+            "props": {
+              "file": {
+                "$asset": "assets/notes.txt"
+              }
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "meta": {
+    "source": "test:node/10",
+    "entity_type": "node",
+    "bundle": "post",
+    "id": 10,
+    "status": 1,
+    "created": "2021-06-21T01:32:14+00:00",
+    "changed": "2021-06-22T00:00:00+00:00",
+    "uid": "/accounts/ann",
+    "promote": 1,
+    "sticky": 0,
+    "comment": 1,
+    "revision_id": 10
+  }
+}

@@ -1,0 +1,34 @@
+{
+  "toadshade": "0.1",
+  "slug": "markdown-only",
+  "title": "Markdown Only",
+  "alias": "/posts/markdown-only",
+  "components": [
+    {
+      "id": "s1",
+      "type": "node-post",
+      "props": {
+        "title": "Markdown Only"
+      },
+      "slots": {
+        "body": [
+          {
+            "id": "s2",
+            "type": "text",
+            "props": {
+              "body": "First **bold** paragraph with a [link](/posts/hello).\n\n- one\n- two\n\nLast paragraph."
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "meta": {
+    "source": "test:node/11",
+    "entity_type": "node",
+    "bundle": "post",
+    "id": 11,
+    "status": 0,
+    "uid": "/accounts/nobody"
+  }
+}

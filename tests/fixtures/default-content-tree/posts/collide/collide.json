@@ -1,0 +1,36 @@
+{
+  "toadshade": "0.1",
+  "slug": "collide",
+  "title": "Collide",
+  "alias": "/posts/collide",
+  "components": [
+    {
+      "id": "s1",
+      "type": "node-post",
+      "props": {
+        "title": "Collide"
+      },
+      "slots": {
+        "field_photo": [
+          {
+            "id": "s2",
+            "type": "image",
+            "props": {
+              "image": {
+                "$asset": "assets/flyer.png",
+                "alt": "Not the same flyer"
+              }
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "meta": {
+    "source": "test:node/12",
+    "entity_type": "node",
+    "bundle": "post",
+    "id": 12,
+    "status": 1
+  }
+}

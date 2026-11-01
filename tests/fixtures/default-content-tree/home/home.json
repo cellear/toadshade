@@ -1,0 +1,64 @@
+{
+  "toadshade": "0.1",
+  "slug": "home",
+  "title": "Band",
+  "alias": "/",
+  "components": [
+    {
+      "id": "s1",
+      "type": "layout-splash",
+      "label": "Splash",
+      "props": {
+        "title": "Band",
+        "slogan": "Loud"
+      },
+      "slots": {
+        "top": [
+          {
+            "id": "s2",
+            "type": "hero",
+            "props": {
+              "image": {
+                "$asset": "assets/other.png",
+                "alt": "Splash art"
+              }
+            }
+          },
+          {
+            "id": "s3",
+            "type": "menu",
+            "props": {
+              "menu": "main-menu",
+              "see": "_site/menus.json"
+            }
+          }
+        ],
+        "content": [
+          {
+            "id": "s4",
+            "type": "text",
+            "props": {
+              "heading": "New album",
+              "body": "Out now.",
+              "body_html": "<p>Out now.</p>",
+              "format": "full_html"
+            }
+          },
+          {
+            "id": "s5",
+            "type": "view",
+            "props": {
+              "view": "members",
+              "display": "block_1",
+              "see": "_site/views.json"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "meta": {
+    "source": "test:layout/splash",
+    "composed": true
+  }
+}

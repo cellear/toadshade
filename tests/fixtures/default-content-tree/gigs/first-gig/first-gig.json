@@ -1,0 +1,60 @@
+{
+  "toadshade": "0.1",
+  "slug": "first-gig",
+  "title": "First Gig",
+  "alias": "/gigs/first-gig",
+  "components": [
+    {
+      "id": "s1",
+      "type": "taxonomy_term-gig",
+      "props": {
+        "title": "First Gig",
+        "field_venue": "The Hall",
+        "field_date": "1986-12-19T08:00:00",
+        "field_people": [
+          "/people/ann",
+          "/people/bob"
+        ],
+        "field_hide": false
+      },
+      "slots": {
+        "field_image": [
+          {
+            "id": "s2",
+            "type": "image",
+            "label": "Flyer",
+            "props": {
+              "image": {
+                "$asset": "assets/flyer.png",
+                "alt": "Flyer for the first gig"
+              },
+              "width": 1,
+              "height": 1
+            }
+          }
+        ],
+        "field_iframe": [
+          {
+            "id": "s3",
+            "type": "embed",
+            "label": "Player",
+            "props": {
+              "url": "https://archive.org/embed/first-gig",
+              "provider": "archive.org",
+              "body_html": "<p><iframe src=\"https://archive.org/embed/first-gig\" width=\"100%\"></iframe></p>\r\n",
+              "format": "iframable"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "meta": {
+    "source": "test:taxonomy_term/1",
+    "entity_type": "taxonomy_term",
+    "bundle": "gig",
+    "id": 1,
+    "weight": 3,
+    "langcode": "und"
+  }
+}

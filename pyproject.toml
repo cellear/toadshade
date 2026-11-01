@@ -33,7 +33,9 @@ apple-notes = ["apple-notes-to-sqlite>=0.1"]
 drupal = ["PyMySQL>=1.0"]
 # Reading a Backdrop CMS site's MySQL/MariaDB database. A sqlite:/// URL needs nothing.
 backdrop = ["PyMySQL>=1.0"]
-dev = ["jsonschema>=4.0", "pytest>=7.0"]
+# Writing Drupal Default Content YAML. Reading bundles needs nothing.
+default-content = ["PyYAML>=6.0"]
+dev = ["jsonschema>=4.0", "pytest>=7.0", "PyYAML>=6.0"]
 
 [project.urls]
 Homepage = "https://github.com/cellear/toadshade"
@@ -46,6 +48,7 @@ apple-notes-to-toadshade = "toadshade.importers.apple_notes:main"
 drupal-to-toadshade = "toadshade.importers.drupal:main"
 backdrop-to-toadshade = "toadshade.importers.backdrop:main"
 wordpress-to-toadshade = "toadshade.importers.wordpress:main"
+toadshade-to-default-content = "toadshade.destinations.default_content:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/toadshade"]

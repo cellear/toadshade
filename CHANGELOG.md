@@ -38,6 +38,15 @@ generalized into a format with no Drupal in it.
   `--uploads-dir`. Filed by permalink with the shared
   `base.AliasPlacement` (moved out of the Drupal exporter).
 - Worked example bundle with nested slots, image and non-image assets.
+- **`toadshade-to-default-content`** — the first destination (the reverse
+  direction, `src/toadshade/destinations/`): a content tree written as Drupal
+  Default Content, `content/<entity_type>/<uuid>.yml` with `_meta` and
+  `default` as the contrib module and core's recipe importer expect, files
+  beside their YAML and deduplicated by content hash, a `recipe.yml` so the
+  folder applies with `drush recipe:apply`. Generic mapping onto one node
+  type, one vocabulary and one image field; everything that does not fit goes
+  into the body and into a mapping report. `destinations.Destination` and
+  `ContentIndex` are the shared reading half. `default-content` extra (PyYAML).
 
 ### Fixed along the way
 
