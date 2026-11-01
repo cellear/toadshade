@@ -238,6 +238,21 @@ def test_render_formats_dates_and_ranges():
     assert "Mar 14, 2026" in html
 
 
+def test_markdown_layer_escapes_alt_and_links_documents():
+    from toadshade.importers import BundleDraft, markdown_for
+
+    draft = BundleDraft(slug="p", title="P", alias="/p", components=[{
+        "id": "a", "type": "x", "props": {
+            "photo": {"$asset": "assets/a.jpg", "alt": 'Title card for "Agile" & more'},
+            "file": {"$asset": "assets/list.txt", "title": "What to bring"},
+        },
+    }])
+    text = markdown_for(draft)
+    assert '<img src="assets/a.jpg" alt="Title card for &quot;Agile&quot; &amp; more" width="180">' in text
+    assert "**file:** [What to bring](assets/list.txt)" in text
+    assert "<img src=\"assets/list.txt\"" not in text, "no <img> for a text file"
+
+
 def test_render_does_not_repeat_the_page_title():
     data = dict(BASE, components=[{"id": "a", "type": "x", "props": {"title": "Page"}, "slots": {
         "photo": [{"id": "b", "type": "media", "props": {"title": "Page"}}],

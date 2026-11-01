@@ -41,6 +41,7 @@ reusable, and the only design decision here worth copying.
 
 from __future__ import annotations
 
+import html
 import json
 import re
 import unicodedata
@@ -49,6 +50,7 @@ from pathlib import Path
 from typing import Iterable, Iterator
 
 from ..render import render_bundle
+from ..validate import IMAGE_SUFFIXES
 
 FORMAT_VERSION = "0.1"
 
@@ -262,10 +264,14 @@ def markdown_for(draft: BundleDraft) -> str:
                 lines.extend([str(body), ""])
             for name, value in props.items():
                 if isinstance(value, dict) and "$asset" in value:
-                    alt = value.get("alt", "")
-                    lines.append(
-                        f'<img src="{value["$asset"]}" alt="{alt}" width="180">'
-                    )
+                    path = value["$asset"]
+                    if Path(path).suffix.lower() in IMAGE_SUFFIXES:
+                        alt = html.escape(value.get("alt", ""), quote=True)
+                        lines.append(f'<img src="{path}" alt="{alt}" width="180">')
+                    else:
+                        # A document, not a picture: a link a reviewer can open.
+                        label = value.get("title") or value.get("alt") or Path(path).name
+                        lines.append(f"**{name}:** [{label}]({path})")
                     lines.append("")
                 else:
                     rendered = format_value(value)
