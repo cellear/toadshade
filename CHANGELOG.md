@@ -37,6 +37,16 @@ generalized into a format with no Drupal in it.
   Featured images and image blocks resolve through attachments and
   `--uploads-dir`. Filed by permalink with the shared
   `base.AliasPlacement` (moved out of the Drupal exporter).
+- **`wagtail-to-toadshade`** — a Wagtail 7 site's pages, read straight from
+  its database (SQLite via the standard library; Postgres via the `wagtail`
+  extra, untested). The tree comes from `wagtailcore_page`, each model's
+  fields from its own table (image columns found through the declared foreign
+  keys), StreamField JSON becomes one component per block with its kind
+  inferred from the value's shape, rich text has Draftail's bookkeeping
+  stripped and page links / image embeds expanded, originals are copied into
+  `assets/`, and a draft newer than the live revision is recorded in
+  `meta.draft`. Filed by `url_path` minus the Site root's, through
+  `base.AliasPlacement`.
 - Worked example bundle with nested slots, image and non-image assets.
 
 ### Fixed along the way

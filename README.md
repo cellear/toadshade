@@ -162,6 +162,15 @@ nothing but the standard library, turning Gutenberg blocks into components:
 wordpress-to-toadshade content/ export.xml --uploads-dir wp-content/uploads --sections post=blog
 ```
 
+`wagtail-to-toadshade` reads a Wagtail site's database directly (SQLite with
+nothing but the standard library; Postgres with the `wagtail` extra), copying
+image originals from `MEDIA_ROOT`. StreamField blocks become one component
+each, typed by their block name; a page's own fields become an entry component:
+
+```bash
+wagtail-to-toadshade content/ --db sqlite:///db.sqlite3 --media-dir media/
+```
+
 **Out of Toadshade** — destination-side importers. The reference
 implementation is
 [Drupal-Canvas-Page-Migrate](https://github.com/cellear/Drupal-Canvas-Page-Migrate):

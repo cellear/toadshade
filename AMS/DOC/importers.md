@@ -507,3 +507,79 @@ tests run against `tests/fixtures/wordpress.wxr.xml` and
   (counted in `meta`), menus, widgets, site options.
 
 Last updated: 2026-09-13 by claude
+
+
+---
+
+## The fifth one: `wagtail-to-toadshade`
+
+Shipped at `src/toadshade/importers/wagtail.py`. It reads a Wagtail site's
+database and writes one bundle per live page. It is the first exporter whose
+source is also a planned *destination* (a `toadshade-to-wagtail` importer), so
+it keeps Wagtail's own names for block types.
+
+### Reading the database directly
+
+Wagtail is Django, and Django's storage is readable without Django:
+
+| What | Where | Read as |
+|---|---|---|
+| the tree | `wagtailcore_page`: materialized `path`, `depth`, `url_path`, `slug`, `title`, `live`, `show_in_menus`, timestamps, `live_revision_id`, `latest_revision_id` | one record per page below the root, in tree order |
+| a page model's fields | `{app}_{model}` keyed by `page_ptr_id`; the model comes from `django_content_type` | `fields` plus a `kinds` map |
+| which columns are images / documents / pages | the `REFERENCES` clauses Django emits (SQLite `PRAGMA foreign_key_list`, Postgres `information_schema`) | `cover_id` → the image row; a sibling `cover_alt` column is its alt text |
+| StreamField | a `text` column holding a JSON list of `{"type", "value", "id"}` | parsed; one component per block |
+| drafts | `wagtailcore_revision.content`, a JSON serialisation of the whole page | the fields where the latest revision differs from the live one → `meta.draft` |
+| images | `wagtailimages_image` (`file` relative to `MEDIA_ROOT`, `description`, `file_hash`, focal point), `wagtailimages_rendition`, taggit tags | original copied into `assets/`; everything else under `meta.assets` |
+| the public URL | `url_path` with the default Site's root `url_path` stripped | `alias` |
+
+What the database does **not** hold is the StreamField block *definitions*.
+The JSON says a block is a `paragraph`; that `paragraph` is a RichTextBlock and
+`code` a StructBlock with `language` and `code` lives in the project's
+`blocks.py`. Drupal and Backdrop keep field definitions in data; WordPress
+writes its block grammar into the content; Wagtail keeps schema in code. So the
+exporter infers each block's kind from the value's shape and writes what it
+assumed to `meta.block_kinds`:
+
+| Value | Kind | Component |
+|---|---|---|
+| string containing tags | rich text | `body` (Markdown), `body_html` (Draftail's `data-block-key` stripped; `<a linktype="page">`, `<a linktype="document">`, `<embed embedtype="image">` expanded), `format: wagtail-richtext`; embedded images also become `image` children in an `images` slot |
+| other string | text | `body` |
+| dict | struct | one prop per key; a key named `image` holding an integer is an image reference (`alt_text` folds into it, `decorative` keeps an empty alt); a key named `code` also gets a `body_html` `<pre><code>` so the preview keeps whitespace; a string value with tags is converted like rich text |
+| list of blocks (StreamBlock or ListBlock) | stream | children in an `items` slot |
+| other list | list | `items` prop |
+
+The entry component is typed by the model name without its `page` suffix
+(`postpage` → `post`); `--types sectionindexpage=section-index` renames.
+
+### Running it
+
+```bash
+wagtail-to-toadshade content/ --db sqlite:///db.sqlite3 --media-dir media/
+# useful flags
+--types sectionindexpage=section-index,standardpage=standard-page
+--models postpage,standardpage   --include-unpublished   --image-table myapp_customimage
+--sections post=blog   --stop-after 5   --no-render
+# Postgres (untested so far): pip install "toadshade[wagtail]"
+--db postgresql://user:pass@host/db      # or WAGTAIL_DB_PASSWORD
+```
+
+The tests run against `tests/fixtures/wagtail7.sql` and
+`tests/fixtures/wagtail-media/`, both built by `tests/fixtures/make_wagtail7.py`
+(invented content; the table shapes were copied from a real Wagtail 7.1 project
+on SQLite).
+
+### What it does not do (yet)
+
+- Only the live content of live pages, plus the draft diff. Full revision
+  history, page logs, users, groups, workflows, menus, redirects, the Site row
+  and image-library items no page uses have no home in a bundle; the WRO
+  export handles them as `_site/` sidecars.
+- Block kinds are inferred. A project block whose image key is not `image`,
+  or whose code key is not `code`, needs an entry in `IMAGE_KEYS` / `CODE_KEYS`.
+- Renditions are not copied (the format wants originals); their filter specs
+  are listed in `meta.assets`.
+- Postgres is written against the catalog but has not been run.
+- Snippets, documents as page fields, and `wagtail.contrib.settings` are read
+  only where a page's own table references them.
+
+Last updated: 2026-10-31 by claude (wagtail-to-toadshade)
