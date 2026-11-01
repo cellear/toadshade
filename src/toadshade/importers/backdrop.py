@@ -31,18 +31,22 @@ content, and are not read.
 from __future__ import annotations
 
 import argparse
+import html as _html
 import json
 import re
 import sys
 from pathlib import Path
 from typing import Iterator
+from urllib.parse import urlparse
 
 from .drupal import (
+    TEXT_TYPES,
     DrupalDatabase,
     DrupalToToadshade,
     _BundleBuilder,
     _iso,
     connect,
+    html_to_markdown,
     php_unserialize,
 )
 
@@ -338,8 +342,89 @@ class BackdropDatabase(DrupalDatabase):
 
 DATE_TYPES = {"date", "datetime", "datestamp"}
 
+#: A player element and everything inside it: the markup Backdrop sites paste
+#: into a text field to embed archive.org, Bandcamp or a local <audio> file.
+PLAYER = re.compile(r"<(iframe|audio|video)\b([^>]*)>(.*?)</\1\s*>", re.I | re.S)
+SRC = re.compile(r"""\bsrc\s*=\s*["']([^"']+)["']""", re.I)
+
+
+def players(markup: str):
+    """Split formatted text into its embedded players and the prose around them.
+
+    Returns `([(sources, fallback text), ...], remaining Markdown)`. A value
+    whose remainder is empty is a pure embed: nothing to read, something to
+    play.
+    """
+    found = []
+
+    def take(match):
+        attrs, inner = match.group(2), match.group(3)
+        # Attribute values are HTML-escaped (`&amp;playlist=1`); a URL is not.
+        sources = [_html.unescape(s) for s in SRC.findall(attrs) + SRC.findall(inner)]
+        found.append((sources, html_to_markdown(inner).strip()))   # <audio><source src="…">
+        return " "
+
+    remainder = html_to_markdown(PLAYER.sub(take, markup or "")).strip()
+    return found, remainder
+
+
+def provider(url: str):
+    """'https://w.soundcloud.com/player/…' → 'soundcloud.com'; None for a local path."""
+    host = urlparse(url).hostname or ""
+    host = re.sub(r"^(www|w|m|player|embed|open)\.", "", host)
+    return host or None
+
 
 class _BackdropBundleBuilder(_BundleBuilder):
+    def field(self, field: dict, props: dict, slots: dict) -> None:
+        if field["type"] not in TEXT_TYPES:
+            return super().field(field, props, slots)
+        name = field["name"]
+        values = [v for v in field["values"] if (v.get("value") or "").strip()]
+        if not values:
+            return
+        # Backdrop's "Text (short)" with no text format is a plain string,
+        # like Drupal 10's `string`: a venue name, a city. A prop, not prose.
+        if field.get("storage_type") == "text" and not any(v.get("format") for v in values):
+            scalars = [v["value"] for v in values]
+            props[name] = scalars[0] if field["cardinality"] == 1 else scalars
+            return
+        components = []
+        for value in values:
+            found, remainder = players(value.get("value") or "")
+            if found and not remainder:
+                components.extend(self.embed(sources, text, value, field["label"])
+                                  for sources, text in found)
+            else:
+                components.append(self.text(value, field["label"]))
+        slots[name] = components
+
+    def embed(self, sources: list, fallback: str, value: dict, label: str) -> dict:
+        """One player as an `embed` component: a URL (or a local media asset),
+        its provider, the fallback text, and the original markup in `body_html`
+        so nothing is lost even though the preview will not run it."""
+        component = {"id": self.next_id(), "type": "embed", "label": label}
+        props: dict = {}
+        urls = []
+        for src in sources:
+            asset = self.asset(self.exporter.local_path_for_url(src))
+            if asset:
+                props["media"] = {"$asset": asset, **({"title": fallback} if fallback else {})}
+            else:
+                urls.append(src)
+        if urls:
+            props["url"] = urls[0] if len(urls) == 1 else urls
+            names = sorted({p for p in (provider(u) for u in urls) if p})
+            if names:
+                props["provider"] = names[0] if len(names) == 1 else names
+        if fallback:
+            props["caption"] = fallback
+        props["body_html"] = value.get("value") or ""
+        if value.get("format"):
+            props["format"] = value["format"]
+        component["props"] = props
+        return component
+
     @staticmethod
     def scalar(field_type: str, value: dict):
         if field_type in DATE_TYPES:
@@ -415,6 +500,10 @@ def main(argv=None) -> int:
     parser.add_argument("--stop-after", type=int, help="stop after this many entities")
     parser.add_argument("--no-render", action="store_true",
                         help="skip writing the {slug}.html previews")
+    parser.add_argument("--include-account-secrets", action="store_true",
+                        help="keep users' password hashes and email addresses in bundle meta")
+    parser.add_argument("--active-users-only", action="store_true",
+                        help="skip blocked user accounts (spam registrations, say)")
     args = parser.parse_args(argv)
 
     entity_types = [t.strip() for t in args.entity_types.split(",") if t.strip()]
@@ -438,6 +527,8 @@ def main(argv=None) -> int:
         sections=dict(
             pair.strip().split("=", 1) for pair in (args.sections or "").split(",") if "=" in pair
         ),
+        include_secrets=args.include_account_secrets,
+        active_users_only=args.active_users_only,
     )
     if exporter.db.config("system.core") is None:
         parser.error("no Backdrop configuration found (system.core.json); "

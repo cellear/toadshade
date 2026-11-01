@@ -90,6 +90,10 @@ FIELDS = [
     ("field_event_date", "datetime", 1, {"granularity": {"year": "year"}, "todate": "optional"}),
     ("field_contact", "email", 1, {}),
     ("field_bio", "text_long", 1, {}),
+    # Pasted player markup (archive.org, Bandcamp, a local <audio>), as real
+    # Backdrop sites do it; and a short text with no text format.
+    ("field_embed", "text_long", -1, {}),
+    ("field_venue", "text", 1, {"max_length": "90"}),
 ]
 #: (entity type, bundle, [(field, label, widget weight)]). Weights are
 #: deliberately not in name order.
@@ -100,7 +104,8 @@ INSTANCES = [
         ("field_attachment", "Trail map", 4), ("field_link", "Related link", 5),
         ("field_related", "See also", 6), ("field_rating", "Ratings", 7),
         ("field_featured", "Featured", 9), ("field_event_date", "Walk date", 8),
-        ("field_contact", "Contact", 10),
+        ("field_contact", "Contact", 10), ("field_embed", "Listen", 11),
+        ("field_venue", "Venue", 12),
     ]),
     ("user", "user", [("field_bio", "Biography", 0)]),
 ]
@@ -188,22 +193,26 @@ def content(db):
         (2, "public://docs/trail-map.pdf", "application/pdf"),
         (3, "public://pictures/ranger.png", "image/png"),
         (4, "public://2026-03/creek.png", "image/png"),
+        (5, "public://mp3/creek-song.mp3", "audio/mpeg"),
     ]:
         insert(db, "file_managed", fid=fid, uid=1, filename=uri.rsplit("/", 1)[1], uri=uri,
                filemime=mime, filesize=100, status=1, timestamp=T0,
-               type="image" if mime.startswith("image/") else "document")
+               type="image" if mime.startswith("image/") else
+               "audio" if mime.startswith("audio/") else "document")
 
-    # Users. uid 0 is anonymous and must not become a bundle.
-    for uid, name, mail, access, picture, signature, roles in [
-        (0, "", "", 0, 0, "", []),
-        (1, "site-admin", "admin@example.com", T0 + 100, 0, "", ["administrator"]),
-        (2, "ranger-jo", "jo@example.org", 0, 3, "<p>Ranger <em>Jo</em></p>", ["editor"]),
+    # Users. uid 0 is anonymous and must not become a bundle; uid 3 is a
+    # blocked account (a spam registration awaiting approval).
+    for uid, name, mail, access, picture, signature, status, roles in [
+        (0, "", "", 0, 0, "", 0, []),
+        (1, "site-admin", "admin@example.com", T0 + 100, 0, "", 1, ["administrator"]),
+        (2, "ranger-jo", "jo@example.org", 0, 3, "<p>Ranger <em>Jo</em></p>", 1, ["editor"]),
+        (3, "casperlearning", "bot@example.net", 0, 0, "", 0, []),
     ]:
         insert(db, "users", uid=uid, name=name,
                **{"pass": f"$S$fixtureonlynotarealhash{uid:02d}" if uid else ""},
                mail=mail, signature=signature, signature_format="filtered_html" if signature else None,
                created=T0 if uid else 0, changed=T0 if uid else 0, access=access, login=access,
-               status=1 if uid else 0, timezone="America/New_York" if uid else None,
+               status=status, timezone="America/New_York" if uid else None,
                language="en" if uid else "", picture=picture, init=mail,
                data=php({"contact": 1}).encode("utf-8") if uid == 1 else None)
         for role in roles:
@@ -282,6 +291,23 @@ def content(db):
           [{"value": "2026-04-18 14:00:00", "value2": "2026-04-18 16:00:00", "timezone": "UTC"}],
           revision_id=14)
     field(db, "field_contact", "node", "post", 4, ["rangers@example.org"], revision_id=14)
+    # Three pasted players and a blank delta, the way an editor leaves a
+    # multi-value text field: an archive.org iframe, a local <audio> file,
+    # an empty row, and a Bandcamp iframe with its fallback text.
+    field(db, "field_embed", "node", "post", 4, [
+        {"value": '<p><iframe src="https://archive.org/embed/toadshade-2026-04-18&amp;playlist=1" '
+                  'width="100%" height="300" frameborder="0"></iframe></p>\r\n',
+         "format": "iframable"},
+        {"value": '<p><audio controls=""><source src="/files/mp3/creek-song.mp3" type="audio/mpeg" />'
+                  ' (sorry, audio for Creek Song should appear here)</audio></p>',
+         "format": "filtered_html"},
+        {"value": "", "format": "filtered_html"},
+        {"value": '<iframe seamless="" src="https://bandcamp.com/EmbeddedPlayer/album=1/size=large/" '
+                  'style="border: 0; width: 100%; height: 439px;">Early Recordings by Toadshade</iframe>',
+         "format": "iframable"},
+    ], revision_id=14)
+    field(db, "field_venue", "node", "post", 4, [{"value": "Boardwalk junction", "format": None}],
+          revision_id=14)
     field(db, "field_link", "node", "post", 8,
           [{"url": "https://trails.example.com/ferns", "title": "Trail notes",
             "attributes": 'a:1:{s:6:"target";s:6:"_blank";}'}])
@@ -320,6 +346,10 @@ def main():
         path = files / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(png(rgb))
+    # Not a playable MP3, just bytes with an ID3 header: enough to be copied.
+    audio = files / "mp3/creek-song.mp3"
+    audio.parent.mkdir(parents=True, exist_ok=True)
+    audio.write_bytes(b"ID3\x04\x00\x00\x00\x00\x00\x00" + bytes(16))
     print(f"wrote {HERE / 'backdrop1.sql'}, {HERE / 'backdrop-config'} and {files}")
 
 

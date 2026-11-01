@@ -273,8 +273,12 @@ def markdown_for(draft: BundleDraft) -> str:
                         lines.extend([f"**{name}:** {rendered[0]}", ""])
                     else:
                         lines.extend([f"**{name}:**", ""] + rendered + [""])
-            for children in (component.get("slots") or {}).values():
-                emit(children, number, depth + 1)
+            # Children are numbered straight through all slots, so "1.3" names
+            # one component even when the parent has a body slot and an
+            # images slot. Restarting per slot would give two "1.1"s. The
+            # renderer numbers the same way.
+            children = [c for slot in (component.get("slots") or {}).values() for c in slot]
+            emit(children, number, depth + 1)
             # Only top-level components get a rule; nesting is shown by the
             # heading level, and a rule per child reads as a stutter.
             if depth == 0:
