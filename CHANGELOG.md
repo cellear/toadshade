@@ -37,6 +37,12 @@ generalized into a format with no Drupal in it.
   Featured images and image blocks resolve through attachments and
   `--uploads-dir`. Filed by permalink with the shared
   `base.AliasPlacement` (moved out of the Drupal exporter).
+- `wordpress-to-toadshade` reads **shortcodes** in classic content: WPBakery
+  rows, columns, headings and base64 `[vc_raw_html]`, theme shortcode packs,
+  `[caption]`, and the Shortcode block become `shortcode-{name}` components
+  (attributes as props, nested shortcodes in a `content` slot, images named
+  by attachment id or URL copied into `assets/`). New options `--front-page`,
+  `--ids` and `--skip-postmeta`. Built against a 2017 WPBakery agency site.
 - Worked example bundle with nested slots, image and non-image assets.
 
 ### Fixed along the way

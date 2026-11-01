@@ -449,7 +449,15 @@ per post, page, or custom post type item. No database, no running site.
 | inner blocks | a slot named `inner_blocks` |
 | `core/block` (a reusable block) | its `wp_block` content parsed into `inner_blocks` |
 | `core/image` | an `image` asset, resolved through the attachment (`id` or `wp-image-N`), with alt from the `<img>` or the attachment and the figcaption as `title`; unresolvable becomes `image_url` (+ `alt`, `caption`) |
-| classic (non-block) content | one `text` component; `body_html` gets a small `wpautop()` so paragraphs survive |
+| classic (non-block) content without shortcodes | one `text` component; `body_html` gets a small `wpautop()` so paragraphs survive |
+| classic content **with shortcodes** (also `core/freeform` and `core/shortcode` blocks) | one component per shortcode or text run, via `parse_shortcodes()` (see below) |
+| a shortcode `[name attr="v"]…[/name]` | a component typed `shortcode-{name}` (`shortcode-vc_row`, `shortcode-ut_service_column`), attributes as props, positional attributes as `args`; nested shortcodes in a `content` slot, otherwise its inner HTML as `body` + `body_html` |
+| `[vc_raw_html]` (WPBakery, base64 of URL-encoded HTML) | decoded into a `text` component labelled `Raw HTML (vc_raw_html)`, with its `el_class`/`css` as props |
+| `[vc_custom_heading text="…" font_container="tag:h2|…"]` | `heading` and `level` props |
+| `[vc_column_text]` | `body` after `wpautop()`, as WPBakery displays it |
+| an image attribute (`image`, `images`, `avatar`, `bg_image`, …; `[caption id="attachment_N"]`) holding an attachment id, a list of ids, or an upload URL | an asset reference (or list) when the file is local; the attribute is left as written otherwise. Icon-font names (`icon="fa-plane"`) are not images |
+| `background-image: url(…)` inside a `css=` attribute | `background_image` asset, or `background_image_url`; the `css` string is kept |
+| `[[escaped]]` | literal text with one bracket layer removed, as WordPress renders it |
 | `<img>` inside any HTML | copied from uploads into `assets/`, as an `images` slot (the Drupal exporter's convention) |
 | `_thumbnail_id` | `featured_image` asset, or `featured_image_url` |
 | categories, tags | `categories` / `tags` props in SPEC's `Label → /url` shape, with `/category/{parents}/{slug}` and `/tag/{slug}` |
@@ -475,35 +483,65 @@ A draft, or a site with plain permalinks, has `?p=22` for a link. Then the
 path is rebuilt from `post_name` and the `post_parent` chain
 (`/about/team`), or, if any name in the chain is empty, `/{post_type}/{id}`.
 
+### Shortcodes
+
+WordPress only expands *registered* shortcodes and leaves `[other text]`
+alone, and an export file does not say what was registered. So
+`parse_shortcodes()` treats `[name …]` as a shortcode when the same document
+has a `[/name]` closer, when it is written self-closing (`[name /]`), or when
+the name belongs to a known family (`vc_*` WPBakery, `vcv_*` Visual
+Composer, `ut_*` United Themes, and core's `caption`, `gallery`, `audio`,
+`video`, `embed`, `playlist`, `contact-form-7`). A known opener with no
+closer is self-closing, as WordPress treats it. `[TBD]` in a sentence stays
+text. Same-name nesting pairs inner-first, which differs from WordPress
+(first opener to first closer); page builders never nest a name in itself.
+
+A page built with WPBakery therefore comes out as `shortcode-vc_row` →
+`content` → `shortcode-vc_column` → `content` → the elements, which is the
+page's real structure, and the thing the previous version flattened into one
+`text` component full of literal `[vc_row]` markup.
+
 ### Running it
 
 ```bash
 wordpress-to-toadshade content/ export.xml \
     --uploads-dir ~/Sites/mysite/wp-content/uploads \
-    --sections post=blog  --post-types post,page  --stop-after 20  --no-render
+    --sections post=blog  --post-types post,page  --stop-after 20  --no-render \
+    --front-page 3712  --ids 3712,53  --skip-postmeta ut_,slide_template
 ```
 
-`--uploads-dir` maps any `…/wp-content/uploads/…` URL to a local file and
-falls back from a resized copy (`-1024x768`, `-scaled`) to the original. The
-tests run against `tests/fixtures/wordpress.wxr.xml` and
-`tests/fixtures/wordpress-uploads/`, built by
-`tests/fixtures/make_wordpress_wxr.py`.
+`--uploads-dir` maps any `…/wp-content/uploads/…` URL (absolute or
+root-relative) to a local file and falls back from a resized copy
+(`-1024x768`, `-scaled`) to the original. `--front-page ID` gives the
+`page_on_front` page the alias `/` (filed at `home/`); WordPress's own
+exporter already writes the home URL as that page's `<link>`, so the flag
+matters for exports made another way or with plain permalinks. `--ids`
+exports a hand-picked sample. `--skip-postmeta` drops postmeta keys by prefix
+from `meta.postmeta`, for a theme that wrote eighty settings keys per page.
+
+The tests run against `tests/fixtures/wordpress.wxr.xml` (blocks) and
+`tests/fixtures/wordpress-shortcodes.wxr.xml` (WPBakery and theme
+shortcodes), sharing `tests/fixtures/wordpress-uploads/`; both are built by
+the `make_wordpress_*_wxr.py` scripts beside them.
 
 ### What it does not do (yet)
 
-- **The front page is not detected.** WXR does not include the
-  `show_on_front` / `page_on_front` options, so a static front page is filed
-  under its own permalink.
 - **Term URLs assume the default bases** (`/category/`, `/tag/`). WXR does
   not record a custom category or tag base.
-- **Block attributes are shown in the preview's details list** (`id`,
-  `sizeSlug`, `level`…). They are faithful but noisy for a reviewer.
-- Classic-editor galleries (`[gallery ids="…"]`) and other shortcodes stay as
-  text. `core/cover` and `core/media-text` images are only picked up through
-  their inner `<img>`.
+- **Block and shortcode attributes are shown in the preview's details list**
+  (`id`, `sizeSlug`, `css`, `font_container`…). They are faithful but noisy
+  for a reviewer; WPBakery's `css=` strings especially.
+- Shortcodes keep their attributes but are not *rendered*: a `[ut_count_up
+  to="1270"]` is a component with `to: 1270`, not a number that counts up.
+  Images on hosts that no longer exist stay URLs. `[gallery ids="…"]` keeps
+  the ids as text unless the attribute is one of the image attributes.
+  `core/cover` and `core/media-text` images are only picked up through their
+  inner `<img>`.
 - A list block's items are separate components, so the preview shows one
   bullet list per item.
+- `custom_css` posts (the theme's Additional CSS) are in the WXR but skipped
+  as an internal type; a site that depends on them wants a sidecar.
 - Phase 2: reading the WordPress database directly. Also not read: comments
   (counted in `meta`), menus, widgets, site options.
 
-Last updated: 2026-09-13 by claude
+Last updated: 2026-10-31 by claude (newviewmarketing export agent)
