@@ -22,6 +22,7 @@ from toadshade.importers.wagtail import (  # noqa: E402
     default_type,
     expand_rich_text,
     main,
+    write_site_sidecars,
 )
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -310,3 +311,84 @@ def test_fixture_is_current():
     db.commit()
     assert "\n".join(db.iterdump()) + "\n" == SQL.read_text(encoding="utf-8")
     json.loads(json.dumps(make_wagtail7.FIRST_WALK_BODY))  # the body is valid JSON
+
+
+# -- site-wide sidecars -----------------------------------------------------
+
+
+@pytest.fixture
+def site_dir(tmp_path, connection):
+    content = tmp_path / "content"
+    exporter = WagtailToToadshade(connection, content, media_dir=MEDIA)
+    list(exporter.export(render=False))
+    written = write_site_sidecars(exporter.database, tmp_path / "_site", MEDIA, exporter.used_images)
+    return tmp_path / "_site", written
+
+
+def sidecar(site_dir, name):
+    return json.loads((site_dir / name).read_text(encoding="utf-8"))
+
+
+def test_sidecar_site_menus_redirects(site_dir):
+    root, written = site_dir
+    site = sidecar(root, "site.json")
+    assert site["sites"][0]["hostname"] == "creek.example" and site["sites"][0]["root_page_alias"] == "/"
+    assert site["locales"][0]["language_code"] == "en" and site["collections"][0]["name"] == "Root"
+    menus = sidecar(root, "menus.json")["menus"]["main"]
+    assert [m["alias"] for m in menus] == ["/notes", "/about"]
+    redirects = sidecar(root, "redirects.json")["redirects"]
+    assert redirects[0] == {"old_path": "/old-walk", "is_permanent": True, "to_url": None,
+                            "to_page": "/notes/first-walk", "site_id": None}
+    assert redirects[1]["to_url"] == "https://example.org/map"
+    assert written["redirects.json"] == 2 and written["menus.json"] == 2
+
+
+def test_sidecar_users_and_groups_without_password(site_dir):
+    root, _ = site_dir
+    users = sidecar(root, "users.json")["users"]
+    assert users == [{"id": 1, "username": "ranger", "email": "ranger@creek.example", "first_name": "Jo",
+                      "last_name": "Ranger", "is_staff": True, "is_superuser": True, "is_active": True,
+                      "date_joined": "2026-03-14T09:00:00+00:00", "last_login": "2026-03-14T09:00:00+00:00",
+                      "groups": ["Editors"]}]
+    assert "password" not in json.dumps(users)
+    group = sidecar(root, "groups.json")["groups"][0]
+    assert group["name"] == "Editors"
+    assert group["page_permissions"] == [{"permission": "add_page", "page": "<tree root>"}]
+    assert group["collection_permissions"] == [{"permission": "add_image", "collection_id": 1}]
+    assert group["model_permissions"] == ["add_image"]
+
+
+def test_sidecar_image_library_and_orphans(site_dir):
+    root, written = site_dir
+    data = sidecar(root, "images.json")
+    by_id = {i["id"]: i for i in data["images"]}
+    assert by_id[1]["in_bundles"] and by_id[2]["in_bundles"] and by_id[3]["in_bundles"]
+    assert by_id[4]["in_bundles"] is False and by_id[4]["copied_to"] == "images/spare.png"
+    assert (root / "images/spare.png").is_file() and not (root / "images/boardwalk.png").exists()
+    assert data["unreferenced_copied"] == 1
+    assert data["files_on_disk_not_in_database"] == ["images/stale-rendition.width-10.png"]
+    tags = sidecar(root, "taxonomy/image-tags.json")["tags"]
+    assert tags == [{"id": 1, "name": "creek", "slug": "creek", "images": [1]}]
+    assert written["images.json"] == 4
+
+
+def test_sidecar_revisions(site_dir):
+    root, written = site_dir
+    files = sorted(p.name for p in (root / "revisions").glob("*.json"))
+    assert files == ["2-home.json", "4-first-walk.json", "6-second-walk.json", "7-not-yet.json"]
+    history = sidecar(root, "revisions/6-second-walk.json")
+    assert history["alias"] == "/notes/second-walk"
+    assert [(r["id"], r["is_live"], r["is_latest"]) for r in history["revisions"]] == [(2, True, False), (3, False, True)]
+    assert history["revisions"][1]["content"]["body"][0]["type"] == "paragraph"  # StreamField parsed
+    assert written["revisions/"] == 5
+
+
+def test_cli_writes_sidecars(tmp_path, connection, capsys):
+    database = tmp_path / "site.sqlite3"
+    disk = sqlite3.connect(database)
+    disk.executescript("\n".join(connection.iterdump()))
+    disk.close()
+    assert main([str(tmp_path / "content"), "--db", f"sqlite:///{database}", "--media-dir", str(MEDIA),
+                 "--site-dir", str(tmp_path / "_site"), "--no-render"]) == 0
+    assert (tmp_path / "_site/site.json").exists() and (tmp_path / "_site/images/spare.png").exists()
+    assert "revisions/" in capsys.readouterr().err

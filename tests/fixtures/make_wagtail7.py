@@ -87,6 +87,31 @@ CREATE TABLE "taggit_tag" ("id" integer NOT NULL PRIMARY KEY AUTOINCREMENT,
 CREATE TABLE "taggit_taggeditem" ("id" integer NOT NULL PRIMARY KEY AUTOINCREMENT,
   "object_id" integer NOT NULL, "content_type_id" integer NOT NULL REFERENCES "django_content_type" ("id"),
   "tag_id" integer NOT NULL REFERENCES "taggit_tag" ("id"));
+CREATE TABLE "wagtailcore_collection" ("id" integer NOT NULL PRIMARY KEY AUTOINCREMENT,
+  "path" varchar(255) NOT NULL UNIQUE, "depth" integer unsigned NOT NULL, "numchild" integer unsigned NOT NULL,
+  "name" varchar(255) NOT NULL);
+CREATE TABLE "wagtailredirects_redirect" ("id" integer NOT NULL PRIMARY KEY AUTOINCREMENT,
+  "old_path" varchar(255) NOT NULL, "is_permanent" bool NOT NULL, "redirect_link" varchar(255) NOT NULL,
+  "redirect_page_id" integer NULL REFERENCES "wagtailcore_page" ("id"), "site_id" integer NULL,
+  "automatically_created" bool NOT NULL, "created_at" datetime NULL, "redirect_page_route_path" varchar(255) NOT NULL);
+CREATE TABLE "auth_user" ("id" integer NOT NULL PRIMARY KEY AUTOINCREMENT, "password" varchar(128) NOT NULL,
+  "last_login" datetime NULL, "is_superuser" bool NOT NULL, "username" varchar(150) NOT NULL UNIQUE,
+  "first_name" varchar(150) NOT NULL, "last_name" varchar(150) NOT NULL, "email" varchar(254) NOT NULL,
+  "is_staff" bool NOT NULL, "is_active" bool NOT NULL, "date_joined" datetime NOT NULL);
+CREATE TABLE "auth_group" ("id" integer NOT NULL PRIMARY KEY AUTOINCREMENT, "name" varchar(150) NOT NULL UNIQUE);
+CREATE TABLE "auth_user_groups" ("id" integer NOT NULL PRIMARY KEY AUTOINCREMENT,
+  "user_id" integer NOT NULL REFERENCES "auth_user" ("id"), "group_id" integer NOT NULL REFERENCES "auth_group" ("id"));
+CREATE TABLE "auth_permission" ("id" integer NOT NULL PRIMARY KEY AUTOINCREMENT,
+  "content_type_id" integer NOT NULL REFERENCES "django_content_type" ("id"), "codename" varchar(100) NOT NULL,
+  "name" varchar(255) NOT NULL);
+CREATE TABLE "auth_group_permissions" ("id" integer NOT NULL PRIMARY KEY AUTOINCREMENT,
+  "group_id" integer NOT NULL REFERENCES "auth_group" ("id"), "permission_id" integer NOT NULL REFERENCES "auth_permission" ("id"));
+CREATE TABLE "wagtailcore_grouppagepermission" ("id" integer NOT NULL PRIMARY KEY AUTOINCREMENT,
+  "group_id" integer NOT NULL REFERENCES "auth_group" ("id"), "page_id" integer NOT NULL REFERENCES "wagtailcore_page" ("id"),
+  "permission_id" integer NULL REFERENCES "auth_permission" ("id"));
+CREATE TABLE "wagtailcore_groupcollectionpermission" ("id" integer NOT NULL PRIMARY KEY AUTOINCREMENT,
+  "collection_id" integer NOT NULL REFERENCES "wagtailcore_collection" ("id"),
+  "group_id" integer NOT NULL REFERENCES "auth_group" ("id"), "permission_id" integer NOT NULL REFERENCES "auth_permission" ("id"));
 CREATE TABLE "notes_homepage" ("page_ptr_id" integer NOT NULL PRIMARY KEY
   REFERENCES "wagtailcore_page" ("id") DEFERRABLE INITIALLY DEFERRED, "tagline" varchar(200) NOT NULL);
 CREATE TABLE "notes_sectionpage" ("page_ptr_id" integer NOT NULL PRIMARY KEY
@@ -165,6 +190,7 @@ def build(db):
         (1, "Boardwalk at dawn", "original_images/boardwalk.png", "Boardwalk over the creek", (2, 2, 4, 4), 1021),
         (2, "ferns", "original_images/ferns.png", "", (None,) * 4, None),
         (3, "Lost photo", "original_images/missing.png", "A photo whose file is gone", (None,) * 4, None),
+        (4, "Spare photo", "original_images/spare.png", "Uploaded, never placed on a page", (None,) * 4, 1021),
     ]:
         insert(db, "wagtailimages_image", id=pk, title=title, file=file, width=8, height=8, created_at=T,
                focal_point_x=focal[0], focal_point_y=focal[1], focal_point_width=focal[2],
@@ -175,6 +201,17 @@ def build(db):
                width=8, height=8, focal_point_key="", image_id=1)
     insert(db, "taggit_tag", id=1, name="creek", slug="creek")
     insert(db, "taggit_taggeditem", id=1, object_id=1, content_type_id=CT["image"], tag_id=1)
+    insert(db, "wagtailcore_collection", id=1, path="0001", depth=1, numchild=0, name="Root")
+    insert(db, "auth_user", id=1, password="pbkdf2_sha256$not-a-real-hash", last_login=T, is_superuser=1,
+           username="ranger", first_name="Jo", last_name="Ranger", email="ranger@creek.example", is_staff=1,
+           is_active=1, date_joined=T)
+    insert(db, "auth_group", id=1, name="Editors")
+    insert(db, "auth_user_groups", id=1, user_id=1, group_id=1)
+    insert(db, "auth_permission", id=1, content_type_id=CT["page"], codename="add_page", name="Can add page")
+    insert(db, "auth_permission", id=2, content_type_id=CT["image"], codename="add_image", name="Can add image")
+    insert(db, "auth_group_permissions", id=1, group_id=1, permission_id=2)
+    insert(db, "wagtailcore_grouppagepermission", id=1, group_id=1, page_id=1, permission_id=1)
+    insert(db, "wagtailcore_groupcollectionpermission", id=1, collection_id=1, group_id=1, permission_id=2)
     insert(db, "wagtaildocs_document", id=1, title="Trail guide", file="documents/trail-guide.txt",
            created_at=T, uploaded_by_user_id=None, collection_id=1, file_size=12, file_hash="")
 
@@ -189,6 +226,10 @@ def build(db):
          changes=1, live_rev=2, latest_rev=3, last="2026-03-15 09:00:00")
     page(db, 7, "0001000100010003", 4, "Not yet", "not-yet", "/home/notes/not-yet/", "articlepage",
          live=0, changes=1, latest_rev=4)
+    insert(db, "wagtailredirects_redirect", id=1, old_path="/old-walk", is_permanent=1, redirect_link="",
+           redirect_page_id=4, site_id=None, automatically_created=0, created_at=T, redirect_page_route_path="")
+    insert(db, "wagtailredirects_redirect", id=2, old_path="/map", is_permanent=0, redirect_link="https://example.org/map",
+           redirect_page_id=None, site_id=None, automatically_created=0, created_at=T, redirect_page_route_path="")
     insert(db, "wagtailcore_site", id=1, hostname="creek.example", port=80, is_default_site=1,
            root_page_id=2, site_name="Creek Field Notes")
 
@@ -222,6 +263,8 @@ def main():
     for relative, blob in [
         ("original_images/boardwalk.png", png((139, 110, 78))),
         ("original_images/ferns.png", png((44, 95, 45))),
+        ("original_images/spare.png", png((200, 170, 60))),
+        ("images/stale-rendition.width-10.png", png((1, 1, 1))),
         ("documents/trail-guide.txt", b"Trail guide.\n"),
     ]:
         path = media / relative

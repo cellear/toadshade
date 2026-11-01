@@ -46,7 +46,10 @@ generalized into a format with no Drupal in it.
   stripped and page links / image embeds expanded, originals are copied into
   `assets/`, and a draft newer than the live revision is recorded in
   `meta.draft`. Filed by `url_path` minus the Site root's, through
-  `base.AliasPlacement`.
+  `base.AliasPlacement`. `--site-dir` writes JSON sidecars for what no bundle
+  holds: Site rows, menus, redirects, users (no password hashes), groups and
+  permissions, image tags, the image library with unreferenced originals, and
+  every page's revision history.
 - Worked example bundle with nested slots, image and non-image assets.
 
 ### Fixed along the way

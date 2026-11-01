@@ -1,4 +1,22 @@
 BEGIN TRANSACTION;
+CREATE TABLE "auth_group" ("id" integer NOT NULL PRIMARY KEY AUTOINCREMENT, "name" varchar(150) NOT NULL UNIQUE);
+INSERT INTO "auth_group" VALUES(1,'Editors');
+CREATE TABLE "auth_group_permissions" ("id" integer NOT NULL PRIMARY KEY AUTOINCREMENT,
+  "group_id" integer NOT NULL REFERENCES "auth_group" ("id"), "permission_id" integer NOT NULL REFERENCES "auth_permission" ("id"));
+INSERT INTO "auth_group_permissions" VALUES(1,1,2);
+CREATE TABLE "auth_permission" ("id" integer NOT NULL PRIMARY KEY AUTOINCREMENT,
+  "content_type_id" integer NOT NULL REFERENCES "django_content_type" ("id"), "codename" varchar(100) NOT NULL,
+  "name" varchar(255) NOT NULL);
+INSERT INTO "auth_permission" VALUES(1,1,'add_page','Can add page');
+INSERT INTO "auth_permission" VALUES(2,6,'add_image','Can add image');
+CREATE TABLE "auth_user" ("id" integer NOT NULL PRIMARY KEY AUTOINCREMENT, "password" varchar(128) NOT NULL,
+  "last_login" datetime NULL, "is_superuser" bool NOT NULL, "username" varchar(150) NOT NULL UNIQUE,
+  "first_name" varchar(150) NOT NULL, "last_name" varchar(150) NOT NULL, "email" varchar(254) NOT NULL,
+  "is_staff" bool NOT NULL, "is_active" bool NOT NULL, "date_joined" datetime NOT NULL);
+INSERT INTO "auth_user" VALUES(1,'pbkdf2_sha256$not-a-real-hash','2026-03-14 09:00:00',1,'ranger','Jo','Ranger','ranger@creek.example',1,1,'2026-03-14 09:00:00');
+CREATE TABLE "auth_user_groups" ("id" integer NOT NULL PRIMARY KEY AUTOINCREMENT,
+  "user_id" integer NOT NULL REFERENCES "auth_user" ("id"), "group_id" integer NOT NULL REFERENCES "auth_group" ("id"));
+INSERT INTO "auth_user_groups" VALUES(1,1,1);
 CREATE TABLE "django_content_type" ("id" integer NOT NULL PRIMARY KEY AUTOINCREMENT,
   "app_label" varchar(100) NOT NULL, "model" varchar(100) NOT NULL);
 INSERT INTO "django_content_type" VALUES(1,'wagtailcore','page');
@@ -33,6 +51,18 @@ CREATE TABLE "taggit_taggeditem" ("id" integer NOT NULL PRIMARY KEY AUTOINCREMEN
   "object_id" integer NOT NULL, "content_type_id" integer NOT NULL REFERENCES "django_content_type" ("id"),
   "tag_id" integer NOT NULL REFERENCES "taggit_tag" ("id"));
 INSERT INTO "taggit_taggeditem" VALUES(1,1,6,1);
+CREATE TABLE "wagtailcore_collection" ("id" integer NOT NULL PRIMARY KEY AUTOINCREMENT,
+  "path" varchar(255) NOT NULL UNIQUE, "depth" integer unsigned NOT NULL, "numchild" integer unsigned NOT NULL,
+  "name" varchar(255) NOT NULL);
+INSERT INTO "wagtailcore_collection" VALUES(1,'0001',1,0,'Root');
+CREATE TABLE "wagtailcore_groupcollectionpermission" ("id" integer NOT NULL PRIMARY KEY AUTOINCREMENT,
+  "collection_id" integer NOT NULL REFERENCES "wagtailcore_collection" ("id"),
+  "group_id" integer NOT NULL REFERENCES "auth_group" ("id"), "permission_id" integer NOT NULL REFERENCES "auth_permission" ("id"));
+INSERT INTO "wagtailcore_groupcollectionpermission" VALUES(1,1,1,2);
+CREATE TABLE "wagtailcore_grouppagepermission" ("id" integer NOT NULL PRIMARY KEY AUTOINCREMENT,
+  "group_id" integer NOT NULL REFERENCES "auth_group" ("id"), "page_id" integer NOT NULL REFERENCES "wagtailcore_page" ("id"),
+  "permission_id" integer NULL REFERENCES "auth_permission" ("id"));
+INSERT INTO "wagtailcore_grouppagepermission" VALUES(1,1,1,1);
 CREATE TABLE "wagtailcore_locale" ("id" integer NOT NULL PRIMARY KEY AUTOINCREMENT,
   "language_code" varchar(100) NOT NULL UNIQUE);
 INSERT INTO "wagtailcore_locale" VALUES(1,'en');
@@ -88,21 +118,37 @@ CREATE TABLE "wagtailimages_image" ("id" integer NOT NULL PRIMARY KEY AUTOINCREM
 INSERT INTO "wagtailimages_image" VALUES(1,'Boardwalk at dawn','original_images/boardwalk.png',8,8,'2026-03-14 09:00:00',2,2,4,4,NULL,1021,1,'0000000000000000000000000000000000000000','Boardwalk over the creek');
 INSERT INTO "wagtailimages_image" VALUES(2,'ferns','original_images/ferns.png',8,8,'2026-03-14 09:00:00',NULL,NULL,NULL,NULL,NULL,NULL,1,'','');
 INSERT INTO "wagtailimages_image" VALUES(3,'Lost photo','original_images/missing.png',8,8,'2026-03-14 09:00:00',NULL,NULL,NULL,NULL,NULL,NULL,1,'','A photo whose file is gone');
+INSERT INTO "wagtailimages_image" VALUES(4,'Spare photo','original_images/spare.png',8,8,'2026-03-14 09:00:00',NULL,NULL,NULL,NULL,NULL,1021,1,'0000000000000000000000000000000000000000','Uploaded, never placed on a page');
 CREATE TABLE "wagtailimages_rendition" ("id" integer NOT NULL PRIMARY KEY AUTOINCREMENT,
   "filter_spec" varchar(255) NOT NULL, "file" varchar(100) NOT NULL, "width" integer NOT NULL,
   "height" integer NOT NULL, "focal_point_key" varchar(16) NOT NULL,
   "image_id" integer NOT NULL REFERENCES "wagtailimages_image" ("id") DEFERRABLE INITIALLY DEFERRED);
 INSERT INTO "wagtailimages_rendition" VALUES(1,'width-800','images/boardwalk.width-800.png',8,8,'',1);
 INSERT INTO "wagtailimages_rendition" VALUES(2,'fill-200x200','images/boardwalk.fill-200x200.png',8,8,'',1);
+CREATE TABLE "wagtailredirects_redirect" ("id" integer NOT NULL PRIMARY KEY AUTOINCREMENT,
+  "old_path" varchar(255) NOT NULL, "is_permanent" bool NOT NULL, "redirect_link" varchar(255) NOT NULL,
+  "redirect_page_id" integer NULL REFERENCES "wagtailcore_page" ("id"), "site_id" integer NULL,
+  "automatically_created" bool NOT NULL, "created_at" datetime NULL, "redirect_page_route_path" varchar(255) NOT NULL);
+INSERT INTO "wagtailredirects_redirect" VALUES(1,'/old-walk',1,'',4,NULL,0,'2026-03-14 09:00:00','');
+INSERT INTO "wagtailredirects_redirect" VALUES(2,'/map',0,'https://example.org/map',NULL,NULL,0,'2026-03-14 09:00:00','');
 DELETE FROM "sqlite_sequence";
 INSERT INTO "sqlite_sequence" VALUES('django_content_type',6);
 INSERT INTO "sqlite_sequence" VALUES('wagtailcore_locale',1);
-INSERT INTO "sqlite_sequence" VALUES('wagtailimages_image',3);
+INSERT INTO "sqlite_sequence" VALUES('wagtailimages_image',4);
 INSERT INTO "sqlite_sequence" VALUES('wagtailimages_rendition',2);
 INSERT INTO "sqlite_sequence" VALUES('taggit_tag',1);
 INSERT INTO "sqlite_sequence" VALUES('taggit_taggeditem',1);
+INSERT INTO "sqlite_sequence" VALUES('wagtailcore_collection',1);
+INSERT INTO "sqlite_sequence" VALUES('auth_user',1);
+INSERT INTO "sqlite_sequence" VALUES('auth_group',1);
+INSERT INTO "sqlite_sequence" VALUES('auth_user_groups',1);
+INSERT INTO "sqlite_sequence" VALUES('auth_permission',2);
+INSERT INTO "sqlite_sequence" VALUES('auth_group_permissions',1);
+INSERT INTO "sqlite_sequence" VALUES('wagtailcore_grouppagepermission',1);
+INSERT INTO "sqlite_sequence" VALUES('wagtailcore_groupcollectionpermission',1);
 INSERT INTO "sqlite_sequence" VALUES('wagtaildocs_document',1);
 INSERT INTO "sqlite_sequence" VALUES('wagtailcore_page',7);
+INSERT INTO "sqlite_sequence" VALUES('wagtailredirects_redirect',2);
 INSERT INTO "sqlite_sequence" VALUES('wagtailcore_site',1);
 INSERT INTO "sqlite_sequence" VALUES('wagtailcore_revision',5);
 COMMIT;

@@ -559,6 +559,7 @@ wagtail-to-toadshade content/ --db sqlite:///db.sqlite3 --media-dir media/
 --types sectionindexpage=section-index,standardpage=standard-page
 --models postpage,standardpage   --include-unpublished   --image-table myapp_customimage
 --sections post=blog   --stop-after 5   --no-render
+--site-dir _site     # JSON sidecars for what no bundle holds (below)
 # Postgres (untested so far): pip install "toadshade[wagtail]"
 --db postgresql://user:pass@host/db      # or WAGTAIL_DB_PASSWORD
 ```
@@ -568,12 +569,28 @@ The tests run against `tests/fixtures/wagtail7.sql` and
 (invented content; the table shapes were copied from a real Wagtail 7.1 project
 on SQLite).
 
+### Site-wide sidecars (`--site-dir`)
+
+Toadshade 0.1 has no bundle for a Site record, a menu, users, redirects,
+tags, an image library or a revision history. `--site-dir DIR` writes them as
+JSON beside the content root, from the same database read: `site.json`
+(Site rows with the root page's alias, locales, collections, workflows),
+`menus.json` (pages flagged `show_in_menus`, in tree order), `redirects.json`
+(`wagtail.contrib.redirects` rows, page targets as aliases), `users.json`
+(accounts without password hashes, with group names and the Wagtail profile),
+`groups.json` (page, collection and model permissions by codename),
+`taxonomy/image-tags.json`, `images.json` (the whole library with the metadata
+an `$asset` cannot carry, `in_bundles` per image, and the files under
+`MEDIA_ROOT` that no row references) plus `images/` (originals no page uses),
+and `revisions/<page_id>-<slug>.json` (every page's history with StreamField
+JSON parsed, flagged `is_live` / `is_latest`). Things that exist only in code
+(templates, settings, URL patterns) cannot be read from a database; the WRO
+export describes them in a hand-written `_site/code.json`.
+
 ### What it does not do (yet)
 
-- Only the live content of live pages, plus the draft diff. Full revision
-  history, page logs, users, groups, workflows, menus, redirects, the Site row
-  and image-library items no page uses have no home in a bundle; the WRO
-  export handles them as `_site/` sidecars.
+- Only the live content of live pages in the bundles, plus the draft diff.
+  Full history is in the `revisions/` sidecar, not in the bundle.
 - Block kinds are inferred. A project block whose image key is not `image`,
   or whose code key is not `code`, needs an entry in `IMAGE_KEYS` / `CODE_KEYS`.
 - Renditions are not copied (the format wants originals); their filter specs

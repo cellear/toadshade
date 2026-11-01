@@ -323,8 +323,12 @@ class WagtailDatabase:
         """A page id to its public alias, or None when the page is gone."""
         if page_id is None:
             return None
-        rows = self.query("SELECT url_path FROM wagtailcore_page WHERE id = ?", (page_id,))
-        return self.alias_for(rows[0]["url_path"]) if rows else None
+        rows = self.query("SELECT url_path, depth FROM wagtailcore_page WHERE id = ?", (page_id,))
+        if not rows:
+            return None
+        if rows[0]["depth"] == 1:
+            return "<tree root>"   # Wagtail's invisible root, never a page; permissions hang off it
+        return self.alias_for(rows[0]["url_path"])
 
     def page_aliases(self) -> list:
         return [self.alias_for(row["url_path"]) for row in self.page_rows()]
@@ -672,6 +676,8 @@ class _WagtailBundleBuilder:
     # -- assets -----------------------------------------------------------
 
     def asset_for_image(self, image: dict):
+        if image and image.get("id") is not None:
+            self.exporter.used_images.add(image["id"])
         path = _inside(self.exporter.media_dir, image.get("file", "")) if image else None
         asset = self.asset(path)
         if asset:
@@ -746,6 +752,9 @@ class WagtailToToadshade(Exporter):
         self.include_unpublished = include_unpublished
         self.stop_after = stop_after
         self._placement = None
+        #: Image ids any exported page referenced; `write_site_sidecars` uses
+        #: it to tell library images no page uses.
+        self.used_images: set = set()
 
     # -- fetch ------------------------------------------------------------
 
@@ -830,6 +839,189 @@ class WagtailToToadshade(Exporter):
 
 
 # --------------------------------------------------------------------------
+# 4. Site-wide sidecars: what no page bundle can hold
+# --------------------------------------------------------------------------
+
+#: `auth_user` columns that are account data rather than a credential.
+USER_COLUMNS = ("id", "username", "email", "first_name", "last_name", "is_staff", "is_superuser",
+                "is_active", "date_joined", "last_login")
+
+
+def write_site_sidecars(database: WagtailDatabase, site_dir, media_dir=None, used_images=(),
+                        generator: str = "wagtail-to-toadshade") -> dict:
+    """Write JSON files under `site_dir` for the things Toadshade 0.1 has no
+    bundle for: the Site rows, menus, redirects, users and groups, image
+    tags, the image library (with the originals no page references), and
+    every page's revision history. Returns {file: item count}.
+
+    The password hash is left out on purpose: a sidecar is for reading and
+    sharing, and a destination that needs logins creates them.
+    """
+    site_dir = Path(site_dir)
+    media_dir = Path(media_dir) if media_dir else None
+    tables = database.tables()
+    written: dict = {}
+
+    def dump(name: str, data, count: int) -> None:
+        path = site_dir / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        written[name] = count
+
+    stamp = {"generator": f"{generator} {__version__}", "generated": _dt.datetime.now(_dt.timezone.utc)
+             .isoformat(timespec="seconds")}
+
+    # site.json: Site rows, locales, collections, workflows
+    sites = []
+    for row in database.query("SELECT * FROM wagtailcore_site ORDER BY id"):
+        sites.append({**row, "root_page_alias": database.page_alias(row.get("root_page_id")),
+                      "is_default_site": bool(row.get("is_default_site"))})
+    locales = database.query("SELECT * FROM wagtailcore_locale ORDER BY id") if "wagtailcore_locale" in tables else []
+    collections = database.query("SELECT id, path, depth, name FROM wagtailcore_collection ORDER BY path") \
+        if "wagtailcore_collection" in tables else []
+    workflows = []
+    if "wagtailcore_workflow" in tables:
+        for wf in database.query("SELECT * FROM wagtailcore_workflow ORDER BY id"):
+            tasks = database.query(
+                "SELECT t.id, t.name, t.active FROM wagtailcore_workflowtask wt "
+                "JOIN wagtailcore_task t ON t.id = wt.task_id WHERE wt.workflow_id = ? ORDER BY wt.sort_order", (wf["id"],)) \
+                if "wagtailcore_workflowtask" in tables else []
+            pages = database.query("SELECT page_id FROM wagtailcore_workflowpage WHERE workflow_id = ?", (wf["id"],)) \
+                if "wagtailcore_workflowpage" in tables else []
+            workflows.append({**wf, "active": bool(wf.get("active")), "tasks": tasks,
+                              "pages": [database.page_alias(p["page_id"]) for p in pages]})
+    dump("site.json", {**stamp, "sites": sites, "locales": locales, "collections": collections,
+                       "workflows": workflows}, len(sites))
+
+    # menus.json: the one menu Wagtail stores, as a flag on pages
+    main_menu = [{"title": row["title"], "alias": database.alias_for(row["url_path"]), "page_id": row["id"]}
+                 for row in database.page_rows() if row["show_in_menus"] and row["live"]]
+    dump("menus.json", {**stamp, "source": "wagtailcore_page.show_in_menus, in tree order",
+                        "menus": {"main": main_menu}}, len(main_menu))
+
+    # redirects.json: wagtail.contrib.redirects rows
+    redirects = []
+    if "wagtailredirects_redirect" in tables:
+        for row in database.query("SELECT * FROM wagtailredirects_redirect ORDER BY id"):
+            redirects.append({"old_path": row.get("old_path"), "is_permanent": bool(row.get("is_permanent")),
+                              "to_url": row.get("redirect_link") or None,
+                              "to_page": database.page_alias(row.get("redirect_page_id")),
+                              "site_id": row.get("site_id")})
+    dump("redirects.json", {**stamp, "source": "wagtailredirects_redirect", "redirects": redirects}, len(redirects))
+
+    # users.json and groups.json
+    users, groups = [], []
+    if "auth_user" in tables:
+        columns = [c for c in USER_COLUMNS if c in database.columns("auth_user")]
+        for row in database.query(f"SELECT {', '.join(columns)} FROM auth_user ORDER BY id"):
+            user = {k: (bool(v) if k.startswith("is_") else _timestamp(v)) for k, v in row.items()}
+            if "auth_user_groups" in tables:
+                user["groups"] = [g["name"] for g in database.query(
+                    "SELECT g.name FROM auth_user_groups ug JOIN auth_group g ON g.id = ug.group_id "
+                    "WHERE ug.user_id = ? ORDER BY g.name", (row["id"],))]
+            if "wagtailusers_userprofile" in tables:
+                profile = database.query("SELECT * FROM wagtailusers_userprofile WHERE user_id = ?", (row["id"],))
+                if profile:
+                    user["profile"] = {k: v for k, v in profile[0].items() if k not in ("id", "user_id")}
+            users.append(user)
+    if "auth_group" in tables:
+        for group in database.query("SELECT id, name FROM auth_group ORDER BY id"):
+            page_perms = database.query(
+                "SELECT p.codename, gp.page_id FROM wagtailcore_grouppagepermission gp "
+                "JOIN auth_permission p ON p.id = gp.permission_id WHERE gp.group_id = ? ORDER BY gp.id", (group["id"],)) \
+                if "wagtailcore_grouppagepermission" in tables else []
+            collection_perms = database.query(
+                "SELECT p.codename, gc.collection_id FROM wagtailcore_groupcollectionpermission gc "
+                "JOIN auth_permission p ON p.id = gc.permission_id WHERE gc.group_id = ? ORDER BY gc.id", (group["id"],)) \
+                if "wagtailcore_groupcollectionpermission" in tables else []
+            model_perms = database.query(
+                "SELECT p.codename FROM auth_group_permissions gp JOIN auth_permission p ON p.id = gp.permission_id "
+                "WHERE gp.group_id = ? ORDER BY p.codename", (group["id"],)) if "auth_group_permissions" in tables else []
+            groups.append({**group,
+                           "page_permissions": [{"permission": r["codename"], "page": database.page_alias(r["page_id"])
+                                                 or f"page:{r['page_id']}"} for r in page_perms],
+                           "collection_permissions": [{"permission": r["codename"], "collection_id": r["collection_id"]}
+                                                      for r in collection_perms],
+                           "model_permissions": [r["codename"] for r in model_perms]})
+    dump("users.json", {**stamp, "note": "password hashes left out on purpose", "users": users}, len(users))
+    dump("groups.json", {**stamp, "groups": groups}, len(groups))
+
+    # taxonomy/image-tags.json
+    tags = []
+    if "taggit_tag" in tables:
+        for tag in database.query("SELECT id, name, slug FROM taggit_tag ORDER BY name"):
+            images = database.query(
+                "SELECT ti.object_id FROM taggit_taggeditem ti JOIN django_content_type ct ON ct.id = ti.content_type_id "
+                "WHERE ti.tag_id = ? AND ct.model = 'image' ORDER BY ti.object_id", (tag["id"],))
+            tags.append({**tag, "images": [r["object_id"] for r in images]})
+    dump("taxonomy/image-tags.json", {**stamp, "source": "taggit, applied to wagtailimages", "tags": tags}, len(tags))
+
+    # images.json and images/: the whole library; originals no page references
+    used = set(used_images)
+    library, copied = [], 0
+    referenced_files: set = set()
+    for row in database.query(f'SELECT id FROM "{database.image_table}" ORDER BY id'):
+        image = database.image(row["id"])
+        referenced_files.add(image["file"])
+        entry = {**image, "in_bundles": image["id"] in used}
+        if not entry["in_bundles"]:
+            source = _inside(media_dir, image["file"]) if media_dir else None
+            if source:
+                target = site_dir / "images" / Path(image["file"]).name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(source.read_bytes())
+                entry["copied_to"] = f"images/{target.name}"
+                copied += 1
+            else:
+                entry["missing_file"] = True
+        library.append(entry)
+    orphan_files: list = []
+    rendition_table = f"{database.image_table.rsplit('_', 1)[0]}_rendition"
+    if rendition_table in tables:
+        referenced_files |= {r["file"] for r in database.query(f'SELECT file FROM "{rendition_table}"')}
+    if "wagtaildocs_document" in tables:
+        referenced_files |= {r["file"] for r in database.query("SELECT file FROM wagtaildocs_document")}
+    if media_dir and media_dir.is_dir():
+        for path in sorted(p for p in media_dir.rglob("*") if p.is_file() and p.name != ".DS_Store"):
+            relative = path.relative_to(media_dir).as_posix()
+            if relative not in referenced_files:
+                orphan_files.append(relative)
+    dump("images.json", {**stamp, "images": library, "unreferenced_copied": copied,
+                         "files_on_disk_not_in_database": orphan_files}, len(library))
+
+    # revisions/: every page's full history, newest last
+    count = 0
+    if "wagtailcore_revision" in tables:
+        for row in database.page_rows():
+            revisions = database.query(
+                "SELECT id, created_at, user_id, content FROM wagtailcore_revision WHERE object_id = ? ORDER BY id",
+                (str(row["id"]),))
+            if not revisions:
+                continue
+            history = []
+            for rev in revisions:
+                content = rev["content"]
+                content = json.loads(content) if isinstance(content, str) else content
+                for key, value in list(content.items()):
+                    if isinstance(value, str) and value[:1] in "[{":
+                        try:
+                            parsed = json.loads(value)
+                            if _is_stream(parsed):
+                                content[key] = parsed
+                        except ValueError:
+                            pass
+                history.append({"id": rev["id"], "created_at": _timestamp(rev["created_at"]), "user_id": rev["user_id"],
+                                "is_live": rev["id"] == row.get("live_revision_id"),
+                                "is_latest": rev["id"] == row.get("latest_revision_id"), "content": content})
+            dump(f"revisions/{row['id']}-{slugify(row['slug'], 'page')}.json",
+                 {**stamp, "page_id": row["id"], "alias": database.alias_for(row["url_path"]), "revisions": history},
+                 len(history))
+            count += len(history)
+    written["revisions/"] = count
+    return written
+
+
+# --------------------------------------------------------------------------
 # 4. Command line
 # --------------------------------------------------------------------------
 
@@ -856,6 +1048,8 @@ def main(argv=None) -> int:
                         help="also export pages that are not live (their last saved content)")
     parser.add_argument("--image-table", default="wagtailimages_image",
                         help="the image model's table when the project uses a custom image model")
+    parser.add_argument("--site-dir", help="also write JSON sidecars here (site, menus, redirects, users, "
+                                           "groups, image tags, image library, revisions) for what no bundle holds")
     parser.add_argument("--stop-after", type=int, help="stop after this many pages")
     parser.add_argument("--no-render", action="store_true", help="skip writing the {slug}.html previews")
     args = parser.parse_args(argv)
@@ -884,6 +1078,10 @@ def main(argv=None) -> int:
         print(path)
         count += 1
     print(f"\n{count} bundle(s) written to {Path(args.content_root)}", file=sys.stderr)
+    if args.site_dir:
+        written = write_site_sidecars(exporter.database, args.site_dir, args.media_dir, exporter.used_images)
+        for name, n in written.items():
+            print(f"{n:>5}  {Path(args.site_dir) / name}", file=sys.stderr)
     return 0
 
 

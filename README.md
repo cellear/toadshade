@@ -168,7 +168,7 @@ image originals from `MEDIA_ROOT`. StreamField blocks become one component
 each, typed by their block name; a page's own fields become an entry component:
 
 ```bash
-wagtail-to-toadshade content/ --db sqlite:///db.sqlite3 --media-dir media/
+wagtail-to-toadshade content/ --db sqlite:///db.sqlite3 --media-dir media/ --site-dir _site/
 ```
 
 **Out of Toadshade** — destination-side importers. The reference
