@@ -506,4 +506,86 @@ tests run against `tests/fixtures/wordpress.wxr.xml` and
 - Phase 2: reading the WordPress database directly. Also not read: comments
   (counted in `meta`), menus, widgets, site options.
 
-Last updated: 2026-09-13 by claude
+---
+
+## The fifth one: `pelican-to-toadshade`
+
+Shipped at `src/toadshade/importers/pelican.py`. It reads a
+[Pelican](https://getpelican.com) static site's **source** — Markdown files
+with a `Key: value` header under `content/`, settings in `pelicanconf.py` —
+and writes one bundle per article or page. No Pelican install, no build, no
+generated HTML.
+
+### Why it does not import Pelican
+
+`apple-notes-to-toadshade` reuses Simon Willison's fetch layer because that
+code was hard to write. Pelican's fetch layer is not: a header parser (the
+python-markdown `meta` grammar), a folder walk, and `str.format` on a URL
+setting. Importing Pelican would pull in Jinja, docutils and its settings
+bootstrap to save fifty lines. So `PelicanSite` mirrors those fifty lines
+with the standard library and documents, in `DEFAULTS`, exactly which Pelican
+settings it honours.
+
+### Where Pelican keeps things
+
+| What | Pelican | Read as |
+|---|---|---|
+| settings | `pelicanconf.py`, a Python file | run with `runpy` from its own folder (so `publishconf.py` works too); upper-case names override `DEFAULTS` |
+| content | `PATH` (default `content/`), `ARTICLE_PATHS`, `PAGE_PATHS`, each excluding the other | `*.md`, `*.markdown`, `*.mkd`, `*.mdown`; `.rst` and `.html` are reported as skipped |
+| header | `Key: value` lines, four-space continuations, ends at the first blank line or `---` | lower-cased; `tags`/`authors` split on `;` else `,`; a repeated free key becomes a list; Pelican's first-wins keys keep the first |
+| path metadata | `FILENAME_METADATA` (default: a leading `YYYY-MM-DD` is the date), `PATH_METADATA`, `USE_FOLDER_AS_CATEGORY` | applied only where the header is silent; `DEFAULT_CATEGORY` last |
+| slug | `Slug:` else `slugify(title)` with `SLUG_REGEX_SUBSTITUTIONS` | `pelican_slugify`, Pelican's rules (underscores survive) |
+| dates | strings, in `TIMEZONE` | ISO 8601 with the zone attached via `zoneinfo`; `DEFAULT_DATE = "fs"` uses the file's mtime |
+| URL | `ARTICLE_URL`, `PAGE_URL`, `DRAFT_URL`, `DRAFT_PAGE_URL`, or a `Url:` override | `str.format` with the same values Pelican supplies (`slug`, `category` slug, `author` slug, `date`, `lang`, `path`) |
+| categories, tags, authors | pages at `CATEGORY_URL` etc., unless `*_SAVE_AS` is `""` | `Label → /url` when the page exists, else the label alone |
+| links | `{static}x`, `{attach}x`, `{filename}x`, `{index}`, `{category}x`, `{tag}x`, `{author}x` | files copied into `assets/`, other content files become their alias, the rest become URLs |
+
+### What a file becomes
+
+| In Pelican | In the bundle |
+|---|---|
+| an article or page | one bundle; the first component is typed `article` or `page` |
+| `Title`, `Summary`, `Date`, `Modified` | props (`summary` stays Markdown; Pelican would render it) |
+| category, tags, authors | `category`, `tags`, `authors` props in the `Label → /url` shape |
+| `Cover` / `Cover_alt` (a theme convention, used on Luke's sites) | `cover` asset with `alt`; `cover_url` when the file is missing |
+| any other header key (`Featured: true`) | a prop, verbatim |
+| `Slug`, `Status`, `Lang`, `Translation`, `Template`, `Save_as`, `Url` | `meta` |
+| the Markdown body | a `text` child in a `body` slot: `body` is the Markdown **as written**, repointed at `assets/`; `body_html` and `format: markdown` when the `markdown` package is installed (`toadshade[pelican]`) |
+| `![]()` and `<img>` whose file exists | copied into `assets/`, listed in an `images` slot |
+| `{static}` / `{attach}` links to non-image files | copied, listed in an `attachments` slot as `file` components |
+| the file's last git commit | `meta.git` (`commit`, `date`), unless `--no-git` |
+
+Drafts and hidden content are exported with their status in `meta`; a draft's
+alias is its `DRAFT_URL`, as Pelican would publish it. Bundles are filed by
+URL with `base.AliasPlacement`, so `{category}/{slug}/` gives a real tree and
+`--sections page=pages` gathers flat page URLs. A trailing `.html` is kept in
+the alias but dropped from the directory name (`/foo.html` → `foo/`).
+
+### Running it
+
+```bash
+pelican-to-toadshade content/ ~/Sites/mysite            # reads mysite/pelicanconf.py
+pelican-to-toadshade content/ ~/Sites/mysite --settings publishconf.py \
+    --kinds article --sections page=pages --stop-after 20 --no-render --no-git
+pip install "toadshade[pelican]"                        # adds body_html
+```
+
+The tests run against `tests/fixtures/pelican-site/`, built by
+`tests/fixtures/make_pelican_site.py`. Checked against a real site: Luke's
+`welcomerobotoverlords.com` source (9 Markdown files, 3 covers) exports in
+under a second with 0 errors and 0 warnings.
+
+### What it does not do (yet)
+
+- **Anything outside the Markdown.** A Pelican theme can put page content in
+  `pelicanconf.py` (data the templates loop over), in JSON rendered by
+  browser JavaScript, or in the templates themselves. `lukemccormick.com` is
+  entirely such a site: zero Markdown files, two pages. No generic exporter
+  can find that content; a site-local script that writes `BundleDraft`s is
+  the honest answer, and that site has one.
+- reStructuredText and HTML content files (reported, not read).
+- Generated listings: category, tag, author and archive pages, feeds.
+- Pelican plugins that add metadata or rewrite content at build time.
+- `Summary` stays Markdown rather than Pelican's rendered HTML.
+
+Last updated: 2026-10-31 by claude (lukemccormick agent)

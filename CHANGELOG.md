@@ -37,6 +37,15 @@ generalized into a format with no Drupal in it.
   Featured images and image blocks resolve through attachments and
   `--uploads-dir`. Filed by permalink with the shared
   `base.AliasPlacement` (moved out of the Drupal exporter).
+- **`pelican-to-toadshade`** — a Pelican static site's Markdown source
+  (`content/` plus `pelicanconf.py`) into bundles, standard library only and
+  without importing Pelican. The `Key: value` header, folder-as-category,
+  filename dates, generated slugs and the `ARTICLE_URL`-style URL settings are
+  read as Pelican reads them. Articles and pages become `article` / `page`
+  components with the body as a `text` child whose `body` is the Markdown as
+  written; `body_html` with the `pelican` extra (the `markdown` package).
+  `{static}` / `{attach}` / `{filename}` links resolve; images and documents
+  are copied into `assets/`; each file's last git commit goes in `meta.git`.
 - Worked example bundle with nested slots, image and non-image assets.
 
 ### Fixed along the way
@@ -45,6 +54,9 @@ generalized into a format with no Drupal in it.
   (`['a', 'b']`, `False`) and put a horizontal rule after every nested child.
 - The HTML preview showed scalar lists as a JSON blob; they now render as
   lists, and `checklist` components get checkboxes.
+- The default Markdown writer wrote every `$asset` as an `<img>`, including
+  text files and PDFs, and did not escape quotes in `alt`. Documents are now
+  links and `alt` is escaped.
 
 ### Known gaps
 

@@ -162,6 +162,14 @@ nothing but the standard library, turning Gutenberg blocks into components:
 wordpress-to-toadshade content/ export.xml --uploads-dir wp-content/uploads --sections post=blog
 ```
 
+`pelican-to-toadshade` reads a Pelican static site's Markdown source and
+`pelicanconf.py`, standard library only, without importing Pelican:
+
+```bash
+pelican-to-toadshade content/ ~/Sites/mysite --sections page=pages
+pip install "toadshade[pelican]"      # optional: adds body_html via the markdown package
+```
+
 **Out of Toadshade** — destination-side importers. The reference
 implementation is
 [Drupal-Canvas-Page-Migrate](https://github.com/cellear/Drupal-Canvas-Page-Migrate):
