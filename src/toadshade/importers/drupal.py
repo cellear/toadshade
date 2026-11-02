@@ -662,6 +662,9 @@ TEXT_TYPES = {"text", "text_long", "text_with_summary"}
 FILE_TYPES = {"image", "file"}
 #: Props the Markdown layer leaves out: machine detail, not reviewable prose.
 NOT_FOR_REVIEWERS = {"body_html", "format"}
+#: Account columns that are credentials or personal data, not content. Left
+#: out of a user bundle's meta unless the exporter is told to include them.
+SECRET_META = ("pass", "mail", "init")
 
 DEFAULT_ENTITY_TYPES = ("node", "taxonomy_term", "user")
 DEFAULT_FILES_URL = "/sites/default/files"
@@ -765,7 +768,11 @@ class _BundleBuilder:
         single = field["cardinality"] == 1
 
         if field_type in TEXT_TYPES:
-            slots[name] = [self.text(v, field["label"]) for v in values]
+            # An empty delta (a widget left blank, a cleared body) is not a
+            # component; a reviewer should not see "## 1.3. Body" over nothing.
+            values = [v for v in values if (v.get("value") or "").strip()]
+            if values:
+                slots[name] = [self.text(v, field["label"]) for v in values]
         elif field_type in FILE_TYPES:
             slots[name] = [self.file(field_type, v, field["label"]) for v in values]
         elif field_type in ("entity_reference", "entity_reference_revisions"):
@@ -949,8 +956,15 @@ class DrupalToToadshade(Exporter):
         self, source, content_root, files_dir=None, private_dir=None,
         files_url=DEFAULT_FILES_URL, entity_types=DEFAULT_ENTITY_TYPES,
         bundles=None, stop_after=None, prefix="", sections=None,
+        include_secrets=False, active_users_only=False,
     ):
         super().__init__(source, content_root)
+        #: Keep `pass`, `mail` and `init` in user bundles' meta. Off by default:
+        #: a password hash and an email address are not page content, and a
+        #: bundle tree tends to get copied around.
+        self.include_secrets = include_secrets
+        #: Skip blocked accounts (status 0): spam registrations, mostly.
+        self.active_users_only = active_users_only
         if isinstance(source, DrupalDatabase):
             self.db = source
         elif isinstance(source, str):
@@ -973,6 +987,9 @@ class DrupalToToadshade(Exporter):
         count = 0
         for entity_type in self.entity_types:
             for record in self.db.fetch_entities(entity_type, self.bundles):
+                if (self.active_users_only and entity_type == "user"
+                        and not record["base"].get("status")):
+                    continue
                 if self.stop_after and count >= self.stop_after:
                     return
                 count += 1
@@ -1002,6 +1019,9 @@ class DrupalToToadshade(Exporter):
         }
         for column in (*META_COLUMNS, *self.descriptors[record["entity_type"]].get("meta", ())):
             meta[column] = base_value(record, column)
+        if not self.include_secrets:
+            for column in SECRET_META:
+                meta.pop(column, None)
         meta = {k: v for k, v in meta.items() if v is not None}
 
         title = record.get("label") or f"{record['bundle']} {record['id']}"
@@ -1102,6 +1122,10 @@ def main(argv=None) -> int:
     parser.add_argument("--stop-after", type=int, help="stop after this many entities")
     parser.add_argument("--no-render", action="store_true",
                         help="skip writing the {slug}.html previews")
+    parser.add_argument("--include-account-secrets", action="store_true",
+                        help="keep users' password hashes and email addresses in bundle meta")
+    parser.add_argument("--active-users-only", action="store_true",
+                        help="skip blocked user accounts")
     args = parser.parse_args(argv)
 
     entity_types = [t.strip() for t in args.entity_types.split(",") if t.strip()]
@@ -1122,6 +1146,8 @@ def main(argv=None) -> int:
         sections=dict(
             pair.strip().split("=", 1) for pair in (args.sections or "").split(",") if "=" in pair
         ),
+        include_secrets=args.include_account_secrets,
+        active_users_only=args.active_users_only,
     )
 
     count = 0

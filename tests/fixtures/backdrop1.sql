@@ -15,6 +15,12 @@ CREATE TABLE field_data_field_bio (entity_type TEXT, bundle TEXT, deleted INTEGE
 INSERT INTO "field_data_field_bio" VALUES('user','user',0,2,2,'und',0,'<p>Jo has walked every trail twice.</p>','filtered_html');
 CREATE TABLE field_data_field_contact (entity_type TEXT, bundle TEXT, deleted INTEGER, entity_id INTEGER, revision_id INTEGER, language TEXT, delta INTEGER, field_contact_email);
 INSERT INTO "field_data_field_contact" VALUES('node','post',0,4,14,'und',0,'rangers@example.org');
+CREATE TABLE field_data_field_embed (entity_type TEXT, bundle TEXT, deleted INTEGER, entity_id INTEGER, revision_id INTEGER, language TEXT, delta INTEGER, field_embed_value, field_embed_format);
+INSERT INTO "field_data_field_embed" VALUES('node','post',0,4,14,'und',0,'<p><iframe src="https://archive.org/embed/toadshade-2026-04-18&amp;playlist=1" width="100%" height="300" frameborder="0"></iframe></p>
+','iframable');
+INSERT INTO "field_data_field_embed" VALUES('node','post',0,4,14,'und',1,'<p><audio controls=""><source src="/files/mp3/creek-song.mp3" type="audio/mpeg" /> (sorry, audio for Creek Song should appear here)</audio></p>','filtered_html');
+INSERT INTO "field_data_field_embed" VALUES('node','post',0,4,14,'und',2,'','filtered_html');
+INSERT INTO "field_data_field_embed" VALUES('node','post',0,4,14,'und',3,'<iframe seamless="" src="https://bandcamp.com/EmbeddedPlayer/album=1/size=large/" style="border: 0; width: 100%; height: 439px;">Early Recordings by Toadshade</iframe>','iframable');
 CREATE TABLE field_data_field_event_date (entity_type TEXT, bundle TEXT, deleted INTEGER, entity_id INTEGER, revision_id INTEGER, language TEXT, delta INTEGER, field_event_date_value, field_event_date_value2, field_event_date_timezone);
 INSERT INTO "field_data_field_event_date" VALUES('node','post',0,4,14,'und',0,'2026-04-18 14:00:00','2026-04-18 16:00:00','UTC');
 CREATE TABLE field_data_field_featured (entity_type TEXT, bundle TEXT, deleted INTEGER, entity_id INTEGER, revision_id INTEGER, language TEXT, delta INTEGER, field_featured_value);
@@ -33,6 +39,8 @@ CREATE TABLE field_data_field_tags (entity_type TEXT, bundle TEXT, deleted INTEG
 INSERT INTO "field_data_field_tags" VALUES('node','post',1,4,14,'und',0,2);
 INSERT INTO "field_data_field_tags" VALUES('node','post',0,4,14,'und',0,1);
 INSERT INTO "field_data_field_tags" VALUES('node','post',0,4,14,'und',1,3);
+CREATE TABLE field_data_field_venue (entity_type TEXT, bundle TEXT, deleted INTEGER, entity_id INTEGER, revision_id INTEGER, language TEXT, delta INTEGER, field_venue_value, field_venue_format);
+INSERT INTO "field_data_field_venue" VALUES('node','post',0,4,14,'und',0,'Boardwalk junction',NULL);
 CREATE TABLE field_revision_body (entity_type TEXT, bundle TEXT, deleted INTEGER, entity_id INTEGER, revision_id INTEGER, language TEXT, delta INTEGER, body_value, body_summary, body_format);
 INSERT INTO "field_revision_body" VALUES('node','page',0,1,1,'und',0,'<p>Welcome to the Toadshade Woods visitor pages.</p>',NULL,'filtered_html');
 INSERT INTO "field_revision_body" VALUES('node','page',0,2,2,'und',0,'<h2>Hours</h2><ul><li>Dawn</li><li>Dusk</li></ul>',NULL,'filtered_html');
@@ -46,6 +54,7 @@ INSERT INTO "field_revision_body" VALUES('node','post',0,4,4,'und',0,'<p>Early d
 CREATE TABLE field_revision_field_attachment (entity_type TEXT, bundle TEXT, deleted INTEGER, entity_id INTEGER, revision_id INTEGER, language TEXT, delta INTEGER, field_attachment_fid, field_attachment_display, field_attachment_description);
 CREATE TABLE field_revision_field_bio (entity_type TEXT, bundle TEXT, deleted INTEGER, entity_id INTEGER, revision_id INTEGER, language TEXT, delta INTEGER, field_bio_value, field_bio_format);
 CREATE TABLE field_revision_field_contact (entity_type TEXT, bundle TEXT, deleted INTEGER, entity_id INTEGER, revision_id INTEGER, language TEXT, delta INTEGER, field_contact_email);
+CREATE TABLE field_revision_field_embed (entity_type TEXT, bundle TEXT, deleted INTEGER, entity_id INTEGER, revision_id INTEGER, language TEXT, delta INTEGER, field_embed_value, field_embed_format);
 CREATE TABLE field_revision_field_event_date (entity_type TEXT, bundle TEXT, deleted INTEGER, entity_id INTEGER, revision_id INTEGER, language TEXT, delta INTEGER, field_event_date_value, field_event_date_value2, field_event_date_timezone);
 CREATE TABLE field_revision_field_featured (entity_type TEXT, bundle TEXT, deleted INTEGER, entity_id INTEGER, revision_id INTEGER, language TEXT, delta INTEGER, field_featured_value);
 CREATE TABLE field_revision_field_image (entity_type TEXT, bundle TEXT, deleted INTEGER, entity_id INTEGER, revision_id INTEGER, language TEXT, delta INTEGER, field_image_fid, field_image_alt, field_image_title, field_image_width, field_image_height);
@@ -53,12 +62,14 @@ CREATE TABLE field_revision_field_link (entity_type TEXT, bundle TEXT, deleted I
 CREATE TABLE field_revision_field_rating (entity_type TEXT, bundle TEXT, deleted INTEGER, entity_id INTEGER, revision_id INTEGER, language TEXT, delta INTEGER, field_rating_value);
 CREATE TABLE field_revision_field_related (entity_type TEXT, bundle TEXT, deleted INTEGER, entity_id INTEGER, revision_id INTEGER, language TEXT, delta INTEGER, field_related_target_id);
 CREATE TABLE field_revision_field_tags (entity_type TEXT, bundle TEXT, deleted INTEGER, entity_id INTEGER, revision_id INTEGER, language TEXT, delta INTEGER, field_tags_tid);
+CREATE TABLE field_revision_field_venue (entity_type TEXT, bundle TEXT, deleted INTEGER, entity_id INTEGER, revision_id INTEGER, language TEXT, delta INTEGER, field_venue_value, field_venue_format);
 CREATE TABLE file_managed (fid INTEGER, uid INTEGER, filename TEXT, uri TEXT,
   filemime TEXT, filesize INTEGER, status INTEGER, timestamp INTEGER, type TEXT);
 INSERT INTO "file_managed" VALUES(1,1,'trailhead.png','public://2026-03/trailhead.png','image/png',100,1,1773480000,'image');
 INSERT INTO "file_managed" VALUES(2,1,'trail-map.pdf','public://docs/trail-map.pdf','application/pdf',100,1,1773480000,'document');
 INSERT INTO "file_managed" VALUES(3,1,'ranger.png','public://pictures/ranger.png','image/png',100,1,1773480000,'image');
 INSERT INTO "file_managed" VALUES(4,1,'creek.png','public://2026-03/creek.png','image/png',100,1,1773480000,'image');
+INSERT INTO "file_managed" VALUES(5,1,'creek-song.mp3','public://mp3/creek-song.mp3','audio/mpeg',100,1,1773480000,'audio');
 CREATE TABLE node (nid INTEGER, vid INTEGER, type TEXT, langcode TEXT, title TEXT,
   uid INTEGER, status INTEGER, created INTEGER, changed INTEGER, scheduled INTEGER,
   comment INTEGER, promote INTEGER, sticky INTEGER, tnid INTEGER, translate INTEGER);
@@ -109,6 +120,7 @@ CREATE TABLE users (uid INTEGER, name TEXT, pass TEXT, mail TEXT, signature TEXT
 INSERT INTO "users" VALUES(0,'','','','',NULL,0,0,0,0,0,NULL,'',0,'',NULL);
 INSERT INTO "users" VALUES(1,'site-admin','$S$fixtureonlynotarealhash01','admin@example.com','',NULL,1773480000,1773480000,1773480100,1773480100,1,'America/New_York','en',0,'admin@example.com',X'613A313A7B733A373A22636F6E74616374223B693A313B7D');
 INSERT INTO "users" VALUES(2,'ranger-jo','$S$fixtureonlynotarealhash02','jo@example.org','<p>Ranger <em>Jo</em></p>','filtered_html',1773480000,1773480000,0,0,1,'America/New_York','en',3,'jo@example.org',NULL);
+INSERT INTO "users" VALUES(3,'casperlearning','$S$fixtureonlynotarealhash03','bot@example.net','',NULL,1773480000,1773480000,0,0,0,'America/New_York','en',0,'bot@example.net',NULL);
 CREATE TABLE users_roles (uid INTEGER, role TEXT);
 INSERT INTO "users_roles" VALUES(1,'administrator');
 INSERT INTO "users_roles" VALUES(2,'editor');

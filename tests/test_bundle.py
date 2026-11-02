@@ -45,6 +45,23 @@ def test_markdown_ids_match_json_ids():
     assert md_ids == json_ids
 
 
+def test_render_numbers_children_across_slots():
+    # Two slots on one component: the second slot's child is 1.3, not 1.1 again.
+    html = render_html({
+        "toadshade": "0.1", "slug": "x", "title": "X", "alias": "/x",
+        "components": [{
+            "id": "s1", "type": "page", "props": {},
+            "slots": {
+                "body": [{"id": "s2", "type": "text", "props": {"body": "a"}},
+                         {"id": "s3", "type": "text", "props": {"body": "b"}}],
+                "images": [{"id": "s4", "type": "image", "props": {}}],
+            },
+        }],
+    })
+    assert 'class="num">1.1</span>' in html and 'class="num">1.3</span>' in html
+    assert html.count('class="num">1.1</span>') == 1
+
+
 def test_find_bundles_on_a_single_bundle_dir():
     assert [b.slug for b in find_bundles(EXAMPLE)] == ["trail-guide"]
 

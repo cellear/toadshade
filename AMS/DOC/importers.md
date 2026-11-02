@@ -374,6 +374,39 @@ Translations: the translation module stores each translation as its own node
 with `tnid` pointing at the source. Those nodes are skipped (source language
 only, matching the Drupal exporter's scope); `tnid` is kept in `meta`.
 
+### Text fields, players and account data (added 2026-10-31)
+
+Running the exporter on a real site, dreamspeak.com (Backdrop 1.35.2, 86
+nodes, 60 terms, a fielded `gig` vocabulary full of pasted archive.org and
+Bandcamp players), showed four things the first cut got wrong. All are in
+`_BackdropBundleBuilder` or the shared layer, each with a fixture case:
+
+- **Short text with no format is a prop.** Backdrop's "Text (short)" (`text`)
+  is Drupal 10's `string` when its `_format` column is NULL: a venue name, a
+  city. It used to become a `text` component with a `body` of "The Omni".
+  Now `props.field_venue_name = "The Omni"`.
+- **A text value that is only a player becomes an `embed` component.** An
+  `<iframe>`, `<audio>` or `<video>` with no prose around it gives
+  `{"type": "embed", "props": {"url", "provider", "caption", "body_html",
+  "format"}}`. A local file (`<audio><source src="/files/mp3/x.mp3">`) is
+  copied into `assets/` as `media: {"$asset": …}` instead of `url`. The
+  original markup stays in `body_html`, which the preview sanitizes to
+  nothing, so the URL row is what a reviewer sees. `players()` and
+  `provider()` are plain functions in `backdrop.py`.
+- **Blank deltas are skipped.** A multi-value text field with four rows of
+  which three are empty gave three empty `text` components. The shared
+  builder now drops text values with no content (Drupal too).
+- **Credentials are left out of user meta by default.** `pass`, `mail` and
+  `init` were copied into every user bundle's `meta`. They are now dropped
+  unless `--include-account-secrets` is passed (both exporters). A second
+  flag, `--active-users-only`, skips blocked accounts, which on a real site
+  are spam registrations awaiting approval.
+
+Also fixed while here, in the format tooling rather than the exporter: child
+components are numbered straight through all of a parent's slots, in both
+the Markdown layer (`base.markdown_for`) and the preview (`render.py`). A
+component with a body slot and an images slot used to have two "1.1"s.
+
 ### Running it
 
 ```bash
@@ -718,3 +751,4 @@ export describes them in a hand-written `_site/code.json`.
   only where a page's own table references them.
 
 Last updated: 2026-10-31 by claude (wagtail-to-toadshade)
+Last updated: 2026-10-31 by claude (dreamspeak export agent)

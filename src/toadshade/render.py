@@ -315,11 +315,15 @@ def render_component(component: dict, number: str, depth: int = 0, page_title=No
         )
         out.append(f'<dl class="details">{rows}</dl>')
 
-    # Slots: named lists of child components, rendered in place.
+    # Slots: named lists of child components, rendered in place. Children are
+    # numbered straight through all slots ("2.1", "2.2", "2.3" across a body
+    # slot and an images slot), the same way the Markdown layer numbers them.
+    child_number = 0
     for slot_name, children in (component.get("slots") or {}).items():
         out.append(f'<div class="slot"><p class="slot-name">{esc(slot_name)}</p>')
-        for i, child in enumerate(children, start=1):
-            out.append(render_component(child, f"{number}.{i}", depth + 1, page_title))
+        for child in children:
+            child_number += 1
+            out.append(render_component(child, f"{number}.{child_number}", depth + 1, page_title))
         out.append("</div>")
 
     out.append("</section>")

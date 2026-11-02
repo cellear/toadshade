@@ -75,6 +75,14 @@ generalized into a format with no Drupal in it.
   type, one vocabulary and one image field; everything that does not fit goes
   into the body and into a mapping report. `destinations.Destination` and
   `ContentIndex` are the shared reading half. `default-content` extra (PyYAML).
+- Exporting a real Backdrop site (dreamspeak.com): short text fields with
+  no format are props; a text value that is only an `<iframe>`/`<audio>`
+  player becomes an `embed` component (URL, provider, caption, original
+  markup; a local media file is copied as an asset); blank text deltas are
+  skipped. `drupal-to-toadshade` and `backdrop-to-toadshade` leave `pass`,
+  `mail` and `init` out of user meta unless `--include-account-secrets`, and
+  take `--active-users-only`. Child components are numbered straight through
+  all slots in both the Markdown layer and the preview.
 
 ### Fixed along the way
 

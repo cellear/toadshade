@@ -68,6 +68,7 @@ def test_fields_follow_widget_weight_and_skip_deleted_instances(db):
     assert names == [
         "field_image", "body", "field_tags", "field_attachment", "field_link",
         "field_related", "field_rating", "field_event_date", "field_featured", "field_contact",
+        "field_embed", "field_venue",
     ]
     assert [d["name"] for d in db.field_definitions("node", "page")] == ["body"], \
         "field_old_notes is deleted"
@@ -107,7 +108,7 @@ def test_config_can_come_from_the_config_active_table(connection):
 def test_current_revision_default_language_no_translations_no_anonymous(db):
     nodes = list(db.fetch_entities("node"))
     assert [n["id"] for n in nodes] == [1, 2, 3, 4, 5, 7, 8], "node 6 is a translation of 4"
-    assert [u["id"] for u in db.fetch_entities("user")] == [1, 2]
+    assert [u["id"] for u in db.fetch_entities("user")] == [1, 2, 3], "uid 3 is blocked but real"
 
     report = next(n for n in nodes if n["id"] == 4)
     assert report["label"] == "Spring Bloom Report", "not the older revision's title"
@@ -147,7 +148,7 @@ def test_field_rows_are_per_entity_type(connection):
 
 def test_every_bundle_is_valid(root):
     bundles = list(find_bundles(root))
-    assert len(bundles) == 12
+    assert len(bundles) == 13
     for bundle in bundles:
         report = validate_bundle(bundle)
         assert report.ok, (bundle.path, report.errors)
@@ -170,6 +171,7 @@ def test_tree_follows_aliases_without_nesting_bundles(root):
         "taxonomy/term/3": "/taxonomy/term/3",
         "user/1": "/user/1",
         "staff/ranger-jo": "/staff/ranger-jo",
+        "user/3": "/user/3",                             # blocked account, still exported by default
     }
 
 
@@ -257,14 +259,85 @@ def test_users_picture_signature_roles_and_account_meta(root):
     assert component["props"]["roles"] == ["editor"]
     assert component["slots"]["signature"][0]["props"]["body"] == "Ranger *Jo*"
     assert component["slots"]["field_bio"][0]["label"] == "Biography"
-    assert ranger["meta"]["mail"] == "jo@example.org"
     assert "access" not in ranger["meta"], "a zero timestamp means never"
     assert not {"pass", "mail", "language", "data"} & set(component["props"])
+    assert not {"pass", "mail", "init"} & set(ranger["meta"]), "credentials are not content"
 
     admin = Bundle.load(root / "user/1").data
     assert "picture" not in admin["components"][0]["props"], "picture 0 means none"
     assert admin["meta"]["data"] == {"contact": 1}, "serialized user data is decoded"
-    assert admin["meta"]["pass"].startswith("$S$")
+    assert admin["meta"]["timezone"] == "America/New_York"
+    assert "pass" not in admin["meta"]
+
+
+def test_account_secrets_are_opt_in(tmp_path, connection):
+    root = tmp_path / "content"
+    list(BackdropToToadshade(connection, root, config_dir=CONFIG, entity_types=["user"],
+                             include_secrets=True).export(render=False))
+    ranger = Bundle.load(root / "staff/ranger-jo").data
+    assert ranger["meta"]["mail"] == "jo@example.org"
+    assert ranger["meta"]["pass"].startswith("$S$")
+
+
+def test_active_users_only_skips_blocked_accounts(tmp_path, connection):
+    root = tmp_path / "content"
+    list(BackdropToToadshade(connection, root, config_dir=CONFIG, entity_types=["user"],
+                             active_users_only=True).export(render=False))
+    assert {b.path.relative_to(root).as_posix() for b in find_bundles(root)} == {"user/1", "staff/ranger-jo"}
+
+
+# -- Backdrop text fields: short strings, pasted players, blank deltas --------
+
+
+def test_short_text_without_a_format_is_a_prop(root):
+    post = page(root, "blog/spring-bloom-report")
+    assert post["props"]["field_venue"] == "Boardwalk junction"
+    assert "field_venue" not in post.get("slots", {})
+
+
+def test_pasted_players_become_embed_components(root):
+    embeds = page(root, "blog/spring-bloom-report")["slots"]["field_embed"]
+    assert [e["type"] for e in embeds] == ["embed", "embed", "embed"], "the blank delta is skipped"
+    assert all(e["label"] == "Listen" for e in embeds)
+
+    archive, local, bandcamp = embeds
+    assert archive["props"]["url"] == "https://archive.org/embed/toadshade-2026-04-18&playlist=1"
+    assert archive["props"]["provider"] == "archive.org"
+    assert archive["props"]["format"] == "iframable"
+    assert "<iframe" in archive["props"]["body_html"], "the original markup travels along"
+    assert "caption" not in archive["props"]
+
+    assert local["props"]["media"] == {
+        "$asset": "assets/creek-song.mp3",
+        "title": "(sorry, audio for Creek Song should appear here)",
+    }
+    assert "url" not in local["props"], "a site file is copied, not linked"
+    assert (root / "blog/spring-bloom-report/assets/creek-song.mp3").read_bytes().startswith(b"ID3")
+
+    assert bandcamp["props"]["provider"] == "bandcamp.com"
+    assert bandcamp["props"]["caption"] == "Early Recordings by Toadshade"
+
+
+def test_players_and_provider():
+    from toadshade.importers.backdrop import players, provider
+
+    found, rest = players('<p>Listen:</p><iframe src="https://w.soundcloud.com/player/?u=1"></iframe>')
+    assert found == [(["https://w.soundcloud.com/player/?u=1"], "")]
+    assert rest == "Listen:", "prose around a player keeps the value a text component"
+    assert players("<p>Just words.</p>") == ([], "Just words.")
+    assert provider("https://w.soundcloud.com/player/?u=1") == "soundcloud.com"
+    assert provider("https://dreamspeak2.bandcamp.com/album/x") == "dreamspeak2.bandcamp.com"
+    assert provider("/files/mp3/x.mp3") is None
+
+
+def test_child_numbers_run_across_slots(root):
+    markdown = (root / "blog/spring-bloom-report/spring-bloom-report.md").read_text()
+    html = (root / "blog/spring-bloom-report/spring-bloom-report.html").read_text()
+    # Slots in field order: field_image, body, field_attachment, field_embed ×3.
+    assert "### 1.1. Image" in markdown and "### 1.2. Body" in markdown
+    assert "### 1.4. Listen" in markdown and "### 1.6. Listen" in markdown
+    assert markdown.count("### 1.1.") == 1, "one component, one number"
+    assert 'class="num">1.6</span>' in html and 'class="num">1.7</span>' not in html
 
 
 def test_meta_records_provenance_and_status(root):
@@ -307,6 +380,8 @@ def test_without_files_dir_nothing_dangles(tmp_path, connection):
         assert validate_bundle(bundle).ok
     image = page(root, "blog/spring-bloom-report")["slots"]["field_image"][0]["props"]
     assert image["image_url"] == "public://2026-03/trailhead.png"
+    local = page(root, "blog/spring-bloom-report")["slots"]["field_embed"][1]["props"]
+    assert local["url"] == "/files/mp3/creek-song.mp3" and "media" not in local
 
 
 def test_table_prefix(tmp_path):
@@ -320,7 +395,7 @@ def test_table_prefix(tmp_path):
     root = tmp_path / "content"
     exported = list(BackdropToToadshade(conn, root, config_dir=CONFIG, files_dir=FILES,
                                         prefix="bd_").export(render=False))
-    assert len(exported) == 12
+    assert len(exported) == 13
 
 
 def test_cli_reads_a_sqlite_url(tmp_path, connection, capsys):
@@ -332,9 +407,16 @@ def test_cli_reads_a_sqlite_url(tmp_path, connection, capsys):
     root = tmp_path / "content"
     assert main([str(root), "--db", f"sqlite:///{database}", "--config-dir", str(CONFIG),
                  "--files-dir", str(FILES), "--sections", "post=blog", "--no-render"]) == 0
-    assert len(list(find_bundles(root))) == 12
+    assert len(list(find_bundles(root))) == 13
     data = json.loads((root / "blog/fern-walk/fern-walk.json").read_text())
     assert data["alias"] == "/fern-walk"
+
+    active = tmp_path / "active"
+    assert main([str(active), "--db", f"sqlite:///{database}", "--config-dir", str(CONFIG),
+                 "--entity-types", "user", "--active-users-only", "--include-account-secrets",
+                 "--no-render"]) == 0
+    assert len(list(find_bundles(active))) == 2
+    assert "mail" in json.loads((active / "user/1/1.json").read_text())["meta"]
 
     with pytest.raises(SystemExit):
         main([str(tmp_path / "x"), "--db", f"sqlite:///{database}", "--entity-types", "paragraph"])

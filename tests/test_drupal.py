@@ -253,12 +253,18 @@ def test_references_become_urls(root):
     assert ferns["slots"]["description"][0]["props"]["body"] == "Shade-loving *non-flowering* plants."
 
 
-def test_user_data_is_kept_in_meta(root):
+def test_user_data_is_kept_in_meta(root, tmp_path, connection):
     admin = Bundle.load(root / "user/1").data
-    assert admin["meta"]["mail"] == "admin@example.com"
-    assert admin["meta"]["pass"].startswith("$2y$")
+    assert not {"mail", "pass", "init"} & set(admin["meta"]), "credentials are left out by default"
     assert "pass" not in admin["components"][0]["props"], "account data is not page content"
     assert admin["components"][0]["props"]["roles"] == ["administrator"]
+
+    with_secrets = tmp_path / "secrets"
+    list(DrupalToToadshade(connection, with_secrets, entity_types=["user"],
+                           include_secrets=True).export(render=False))
+    admin = Bundle.load(with_secrets / "user/1").data
+    assert admin["meta"]["mail"] == "admin@example.com"
+    assert admin["meta"]["pass"].startswith("$2y$")
     ranger = Bundle.load(root / "staff/ranger-jo").data
     assert "access" not in ranger["meta"], "a zero timestamp means never"
     picture = ranger["components"][0]["slots"]["user_picture"][0]["props"]["image"]
