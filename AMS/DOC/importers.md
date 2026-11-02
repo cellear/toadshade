@@ -638,7 +638,6 @@ alias is its `DRAFT_URL`, as Pelican would publish it. Bundles are filed by
 URL with `base.AliasPlacement`, so `{category}/{slug}/` gives a real tree and
 `--sections page=pages` gathers flat page URLs. A trailing `.html` is kept in
 the alias but dropped from the directory name (`/foo.html` → `foo/`).
-Last updated: 2026-09-13 by claude
 
 
 ---
@@ -710,8 +709,6 @@ under a second with 0 errors and 0 warnings.
 - Pelican plugins that add metadata or rewrite content at build time.
 - `Summary` stays Markdown rather than Pelican's rendered HTML.
 
-Last updated: 2026-10-31 by claude (lukemccormick agent)
-Last updated: 2026-10-31 by claude (newviewmarketing export agent)
 wagtail-to-toadshade content/ --db sqlite:///db.sqlite3 --media-dir media/
 # useful flags
 --types sectionindexpage=section-index,standardpage=standard-page
@@ -757,6 +754,4 @@ export describes them in a hand-written `_site/code.json`.
 - Snippets, documents as page fields, and `wagtail.contrib.settings` are read
   only where a page's own table references them.
 
-Last updated: 2026-10-31 by claude (wagtail-to-toadshade)
-Last updated: 2026-10-31 by claude (dreamspeak export agent)
-Last updated: 2026-10-31 by claude
+Last updated: 2026-11-01 by claude (merge of the export/* and formats/default-content branches)
