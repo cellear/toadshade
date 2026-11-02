@@ -17,10 +17,13 @@ from toadshade import Bundle, find_bundles, validate_bundle  # noqa: E402
 from toadshade.importers.drupal import (  # noqa: E402
     DrupalDatabase,
     DrupalToToadshade,
+    autop,
     dedicated_table_name,
     html_to_markdown,
+    linkify,
     main,
     php_unserialize,
+    render_text_format,
 )
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -102,6 +105,102 @@ def test_bad_markup_and_scripts():
     assert html_to_markdown(None) == ""
 
 
+def test_iframes_go_through_the_embed_callback():
+    html = '<p>Watch:</p><p><iframe src="https://v.example.com/1" title="Clip"></iframe></p>'
+    assert html_to_markdown(html) == "Watch:", "dropped by default"
+    seen = []
+
+    def embed(src, title):
+        seen.append((src, title))
+        return f"[{title}]({src})"
+
+    assert html_to_markdown(html, embed=embed) == "Watch:\n\n[Clip](https://v.example.com/1)"
+    assert seen == [("https://v.example.com/1", "Clip")]
+
+
+# -- text formats -----------------------------------------------------------
+
+
+def test_autop_makes_paragraphs_and_leaves_blocks_alone():
+    assert autop("One\r\nstill one\r\n\r\nTwo") == "<p>One<br>\nstill one</p>\n<p>Two</p>"
+    assert autop("<p>Already</p>\n\n<ul><li>a</li></ul>\n\nloose") == (
+        "<p>Already</p>\n<ul><li>a</li></ul>\n<p>loose</p>"
+    )
+    assert autop("") == "" and autop(None) == ""
+
+
+def test_linkify_leaves_existing_links_and_attributes_alone():
+    assert linkify("See https://woods.example.com/map. Or www.example.org!") == (
+        'See <a href="https://woods.example.com/map">https://woods.example.com/map</a>. '
+        'Or <a href="http://www.example.org">www.example.org</a>!'
+    )
+    linked = '<a href="https://a.example.com">https://a.example.com</a>'
+    assert linkify(linked) == linked
+    assert linkify('<img src="https://x.example.com/i.png">') == '<img src="https://x.example.com/i.png">'
+
+
+def test_render_text_format_applies_only_enabled_filters():
+    text = "Hi <b>there</b>\n\nhttps://e.example.com"
+    assert render_text_format(text, set()) == text
+    assert render_text_format(text, {"filter_html_escape", "filter_url", "filter_autop"}) == (
+        "<p>Hi &lt;b&gt;there&lt;/b&gt;</p>\n"
+        '<p><a href="https://e.example.com">https://e.example.com</a></p>'
+    )
+
+
+def test_text_format_filters_are_read_from_config(connection):
+    db = DrupalDatabase(connection)
+    assert db.text_format_filters("plain_text") == {"filter_html_escape", "filter_url", "filter_autop"}
+    assert db.text_format_filters("basic_html") == {"filter_html"}
+    assert db.text_format_filters("no_such_format") == set()
+    assert db.text_format_filters(None) == set()
+
+
+def test_plain_text_bodies_keep_their_paragraphs(root):
+    text = page(root, "privacy-policy")["slots"]["body"][0]["props"]
+    assert text["format"] == "plain_text"
+    assert text["body"] == (
+        "We collect nothing.\nReally.\n\n"
+        "Questions: [https://woods.example.com/privacy](https://woods.example.com/privacy). "
+        "Not <b>bold</b>."
+    )
+    assert text["body_html"] == (
+        "<p>We collect nothing.<br>\nReally.</p>\n"
+        '<p>Questions: <a href="https://woods.example.com/privacy">https://woods.example.com/privacy</a>. '
+        "Not &lt;b&gt;bold&lt;/b&gt;.</p>"
+    )
+    # The preview shows two paragraphs and a literal <b>, as the site does.
+    html = (root / "privacy-policy/privacy-policy.html").read_text()
+    assert "<p>We collect nothing.<br>" in html or "<p>We collect nothing.<br/>" in html
+    assert "&lt;b&gt;bold&lt;/b&gt;" in html
+
+
+def test_html_formats_are_not_autopped(root):
+    text = page(root, "news/spring-bloom-report")["slots"]["body"][0]["props"]
+    assert text["body_html"].startswith("<p>See") and "<br>" not in text["body_html"]
+
+
+def test_iframes_become_links_and_video_or_embed_urls(root):
+    text = page(root, "home")["slots"]["body"][0]["props"]
+    assert text["video_url"] == "https://www.youtube.com/embed/t0adsh4de"
+    assert text["embed_url"] == "https://maps.example.com/embed?q=woods"
+    assert text["body"] == (
+        "Welcome to the Toadshade Woods visitor pages.\n\n"
+        "[Trail walkthrough](https://www.youtube.com/embed/t0adsh4de)\n\n"
+        "[Map](https://maps.example.com/embed?q=woods)"
+    )
+    assert "<iframe" in text["body_html"], "the stored HTML is untouched"
+    html = (root / "home/home.html").read_text()
+    assert "<iframe" not in html and "youtube.com/embed/t0adsh4de" in html
+
+
+def test_comment_settings_go_to_meta_not_the_page(root):
+    data = Bundle.load(root / "news/spring-bloom-report").data
+    assert "comment" not in data["components"][0]["props"]
+    assert data["meta"]["comment"] == {"status": 2}
+    assert "comment" not in Bundle.load(root / "node/5").data["meta"], "no row, no entry"
+
+
 # -- reading the database ---------------------------------------------------
 
 
@@ -116,7 +215,7 @@ def test_fields_follow_form_display_order(connection):
     names = [d["name"] for d in DrupalDatabase(connection).field_definitions("node", "article")]
     assert names == [
         "field_subtitle", "body", "field_image", "field_sections", "field_tags",
-        "field_link", "field_attachment", "field_media", "field_rating",
+        "field_link", "field_attachment", "field_media", "field_rating", "comment",
         "field_featured",  # hidden on the form, so last
     ]
 

@@ -96,11 +96,13 @@ COLUMNS = {
     "entity_reference": ["target_id"],
     "entity_reference_revisions": ["target_id", "target_revision_id"],
     "link": ["uri", "title", "options"],
+    "comment": ["status"],
 }
 
 # (entity type, field, type, cardinality, target type)
 STORAGES = [
     ("node", "body", "text_with_summary", 1, None),
+    ("node", "comment", "comment", 1, None),
     ("node", "field_subtitle", "string", 1, None),
     ("node", "field_featured", "boolean", 1, None),
     ("node", "field_image", "image", 1, None),
@@ -127,6 +129,7 @@ INSTANCES = [
         ("field_sections", "Sections"), ("field_tags", "Tags"),
         ("field_link", "Related link"), ("field_attachment", "Trail map"),
         ("field_media", "Featured media"), ("field_rating", "Ratings"),
+        ("comment", "Comments"),
     ]),
     ("paragraph", "text_block", [("field_heading", "Heading"), ("field_text", "Text")]),
     ("paragraph", "card_group", [("field_heading", "Heading"), ("field_cards", "Cards")]),
@@ -175,6 +178,24 @@ def build(db):
         })
     config(db, "system.site", {"name": "Toadshade Woods", "mail": "woods@example.com",
                                "page": {"403": "", "404": "", "front": "/node/1"}})
+    # Text formats, as the standard profile ships them: plain_text turns text
+    # into HTML at render time; basic_html only restricts HTML.
+    config(db, "filter.format.plain_text", {
+        "status": True, "name": "Plain text", "format": "plain_text", "weight": 10,
+        "filters": {
+            "filter_html_escape": {"id": "filter_html_escape", "provider": "filter", "status": True, "weight": -10, "settings": []},
+            "filter_url": {"id": "filter_url", "provider": "filter", "status": True, "weight": 0, "settings": {"filter_url_length": 72}},
+            "filter_autop": {"id": "filter_autop", "provider": "filter", "status": True, "weight": 0, "settings": []},
+            "filter_html": {"id": "filter_html", "provider": "filter", "status": False, "weight": -10, "settings": []},
+        },
+    })
+    config(db, "filter.format.basic_html", {
+        "status": True, "name": "Basic HTML", "format": "basic_html", "weight": 0,
+        "filters": {
+            "filter_html": {"id": "filter_html", "provider": "filter", "status": True, "weight": -10, "settings": []},
+            "filter_autop": {"id": "filter_autop", "provider": "filter", "status": False, "weight": 0, "settings": []},
+        },
+    })
     return types
 
 
@@ -280,7 +301,11 @@ def content(db, types):
 
     # Nodes.
     nodes = [
-        (1, "page", "Welcome", 1, 1, "<p>Welcome to the Toadshade Woods visitor pages.</p>"),
+        (1, "page", "Welcome", 1, 1,
+         "<p>Welcome to the Toadshade Woods visitor pages.</p>"
+         '<p><iframe width="560" height="315" src="https://www.youtube.com/embed/t0adsh4de" '
+         'title="Trail walkthrough" frameborder="0" allowfullscreen=""></iframe></p>'
+         '<p><iframe src="https://maps.example.com/embed?q=woods" title="Map"></iframe></p>'),
         (2, "page", "About", 1, 1, "<h2>Hours</h2><ul><li>Dawn</li><li>Dusk</li></ul>"),
         (3, "page", "Team", 1, 2,
          '<p>Our rangers keep the <a href="/about">woods</a> open.</p>'
@@ -292,7 +317,11 @@ def content(db, types):
          "<ul><li>Trilliums</li><li>Mayapples</li></ul>"),
         (5, "article", "Draft: Trail Closures", 0, 1, "<p>Draft.</p>"),
         (6, "article", "Spring bloom report (duplicate)", 1, 1, "<p>Posted twice.</p>"),
-        (7, "page", "Privacy policy", 1, 1, "<p>We collect nothing.</p>"),
+        # Typed into the plain_text format: Windows newlines, a bare URL and a
+        # tag that must stay literal. Drupal renders this as two paragraphs.
+        (7, "page", "Privacy policy", 1, 1,
+         "We collect nothing.\r\nReally.\r\n\r\n"
+         "Questions: https://woods.example.com/privacy. Not <b>bold</b>."),
     ]
     for nid, bundle, title, status, uid, body in nodes:
         insert(db, "node", nid=nid, vid=nid + 10, type=bundle, uuid=f"node-{nid}", langcode="en")
@@ -301,7 +330,10 @@ def content(db, types):
                sticky=0, default_langcode=1, revision_translation_affected=1)
         summary = "What is flowering this week." if nid == 4 else None
         field(db, types, "node", bundle, "body", nid,
-              [{"value": body, "summary": summary, "format": "basic_html"}])
+              [{"value": body, "summary": summary,
+                "format": "plain_text" if nid == 7 else "basic_html"}])
+    # Comments are open on the article; that is a setting, not content.
+    field(db, types, "node", "article", "comment", 4, [{"status": 2}])
 
     # Node 4 has a Spanish translation, which the exporter must ignore.
     insert(db, "node_field_data", nid=4, vid=14, type="article", langcode="es", status=1, uid=2,
