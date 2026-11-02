@@ -598,6 +598,50 @@ alias is its `DRAFT_URL`, as Pelican would publish it. Bundles are filed by
 URL with `base.AliasPlacement`, so `{category}/{slug}/` gives a real tree and
 `--sections page=pages` gathers flat page URLs. A trailing `.html` is kept in
 the alias but dropped from the directory name (`/foo.html` → `foo/`).
+Last updated: 2026-09-13 by claude
+
+
+---
+
+## The fifth one: `wagtail-to-toadshade`
+
+Shipped at `src/toadshade/importers/wagtail.py`. It reads a Wagtail site's
+database and writes one bundle per live page. It is the first exporter whose
+source is also a planned *destination* (a `toadshade-to-wagtail` importer), so
+it keeps Wagtail's own names for block types.
+
+### Reading the database directly
+
+Wagtail is Django, and Django's storage is readable without Django:
+
+| What | Where | Read as |
+|---|---|---|
+| the tree | `wagtailcore_page`: materialized `path`, `depth`, `url_path`, `slug`, `title`, `live`, `show_in_menus`, timestamps, `live_revision_id`, `latest_revision_id` | one record per page below the root, in tree order |
+| a page model's fields | `{app}_{model}` keyed by `page_ptr_id`; the model comes from `django_content_type` | `fields` plus a `kinds` map |
+| which columns are images / documents / pages | the `REFERENCES` clauses Django emits (SQLite `PRAGMA foreign_key_list`, Postgres `information_schema`) | `cover_id` → the image row; a sibling `cover_alt` column is its alt text |
+| StreamField | a `text` column holding a JSON list of `{"type", "value", "id"}` | parsed; one component per block |
+| drafts | `wagtailcore_revision.content`, a JSON serialisation of the whole page | the fields where the latest revision differs from the live one → `meta.draft` |
+| images | `wagtailimages_image` (`file` relative to `MEDIA_ROOT`, `description`, `file_hash`, focal point), `wagtailimages_rendition`, taggit tags | original copied into `assets/`; everything else under `meta.assets` |
+| the public URL | `url_path` with the default Site's root `url_path` stripped | `alias` |
+
+What the database does **not** hold is the StreamField block *definitions*.
+The JSON says a block is a `paragraph`; that `paragraph` is a RichTextBlock and
+`code` a StructBlock with `language` and `code` lives in the project's
+`blocks.py`. Drupal and Backdrop keep field definitions in data; WordPress
+writes its block grammar into the content; Wagtail keeps schema in code. So the
+exporter infers each block's kind from the value's shape and writes what it
+assumed to `meta.block_kinds`:
+
+| Value | Kind | Component |
+|---|---|---|
+| string containing tags | rich text | `body` (Markdown), `body_html` (Draftail's `data-block-key` stripped; `<a linktype="page">`, `<a linktype="document">`, `<embed embedtype="image">` expanded), `format: wagtail-richtext`; embedded images also become `image` children in an `images` slot |
+| other string | text | `body` |
+| dict | struct | one prop per key; a key named `image` holding an integer is an image reference (`alt_text` folds into it, `decorative` keeps an empty alt); a key named `code` is written as `body` with `format: text/plain` and a `<pre><code>` `body_html`, the one rename the exporter makes, because the preview would otherwise print the code twice (once as the `<pre>`, once collapsed in the details list); a string value with tags is converted like rich text |
+| list of blocks (StreamBlock or ListBlock) | stream | children in an `items` slot |
+| other list | list | `items` prop |
+
+The entry component is typed by the model name without its `page` suffix
+(`postpage` → `post`); `--types sectionindexpage=section-index` renames.
 
 ### Running it
 
@@ -628,3 +672,49 @@ under a second with 0 errors and 0 warnings.
 
 Last updated: 2026-10-31 by claude (lukemccormick agent)
 Last updated: 2026-10-31 by claude (newviewmarketing export agent)
+wagtail-to-toadshade content/ --db sqlite:///db.sqlite3 --media-dir media/
+# useful flags
+--types sectionindexpage=section-index,standardpage=standard-page
+--models postpage,standardpage   --include-unpublished   --image-table myapp_customimage
+--sections post=blog   --stop-after 5   --no-render
+--site-dir _site     # JSON sidecars for what no bundle holds (below)
+# Postgres (untested so far): pip install "toadshade[wagtail]"
+--db postgresql://user:pass@host/db      # or WAGTAIL_DB_PASSWORD
+```
+
+The tests run against `tests/fixtures/wagtail7.sql` and
+`tests/fixtures/wagtail-media/`, both built by `tests/fixtures/make_wagtail7.py`
+(invented content; the table shapes were copied from a real Wagtail 7.1 project
+on SQLite).
+
+### Site-wide sidecars (`--site-dir`)
+
+Toadshade 0.1 has no bundle for a Site record, a menu, users, redirects,
+tags, an image library or a revision history. `--site-dir DIR` writes them as
+JSON beside the content root, from the same database read: `site.json`
+(Site rows with the root page's alias, locales, collections, workflows),
+`menus.json` (pages flagged `show_in_menus`, in tree order), `redirects.json`
+(`wagtail.contrib.redirects` rows, page targets as aliases), `users.json`
+(accounts without password hashes, with group names and the Wagtail profile),
+`groups.json` (page, collection and model permissions by codename),
+`taxonomy/image-tags.json`, `images.json` (the whole library with the metadata
+an `$asset` cannot carry, `in_bundles` per image, and the files under
+`MEDIA_ROOT` that no row references) plus `images/` (originals no page uses),
+and `revisions/<page_id>-<slug>.json` (every page's history with StreamField
+JSON parsed, flagged `is_live` / `is_latest`). Things that exist only in code
+(templates, settings, URL patterns) cannot be read from a database; the WRO
+export describes them in a hand-written `_site/code.json`.
+
+### What it does not do (yet)
+
+- Only the live content of live pages in the bundles, plus the draft diff.
+  Full history is in the `revisions/` sidecar, not in the bundle.
+- Block kinds are inferred. A project block whose image key is not `image`,
+  or whose code key is not `code`, needs an entry in `IMAGE_KEYS` / `CODE_KEYS`.
+- Renditions are not copied (the format wants originals); their filter specs
+  are listed in `meta.assets`.
+- Postgres is written against the catalog but has not been run.
+- Snippets, documents as page fields, and `wagtail.contrib.settings` are read
+  only where a page's own table references them.
+
+Last updated: 2026-10-31 by claude (wagtail-to-toadshade)

@@ -37,6 +37,8 @@ backdrop = ["PyMySQL>=1.0"]
 # is still exported as the Markdown it was written in.
 pelican = ["Markdown>=3.4"]
 dev = ["jsonschema>=4.0", "pytest>=7.0", "Markdown>=3.4"]
+# Reading a Wagtail site's Postgres database. A sqlite:/// URL needs nothing.
+wagtail = ["psycopg[binary]>=3.1"]
 
 [project.urls]
 Homepage = "https://github.com/cellear/toadshade"
@@ -50,6 +52,7 @@ drupal-to-toadshade = "toadshade.importers.drupal:main"
 backdrop-to-toadshade = "toadshade.importers.backdrop:main"
 wordpress-to-toadshade = "toadshade.importers.wordpress:main"
 pelican-to-toadshade = "toadshade.importers.pelican:main"
+wagtail-to-toadshade = "toadshade.importers.wagtail:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/toadshade"]

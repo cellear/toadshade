@@ -52,6 +52,19 @@ generalized into a format with no Drupal in it.
   (attributes as props, nested shortcodes in a `content` slot, images named
   by attachment id or URL copied into `assets/`). New options `--front-page`,
   `--ids` and `--skip-postmeta`. Built against a 2017 WPBakery agency site.
+- **`wagtail-to-toadshade`** — a Wagtail 7 site's pages, read straight from
+  its database (SQLite via the standard library; Postgres via the `wagtail`
+  extra, untested). The tree comes from `wagtailcore_page`, each model's
+  fields from its own table (image columns found through the declared foreign
+  keys), StreamField JSON becomes one component per block with its kind
+  inferred from the value's shape, rich text has Draftail's bookkeeping
+  stripped and page links / image embeds expanded, originals are copied into
+  `assets/`, and a draft newer than the live revision is recorded in
+  `meta.draft`. Filed by `url_path` minus the Site root's, through
+  `base.AliasPlacement`. `--site-dir` writes JSON sidecars for what no bundle
+  holds: Site rows, menus, redirects, users (no password hashes), groups and
+  permissions, image tags, the image library with unreferenced originals, and
+  every page's revision history.
 - Worked example bundle with nested slots, image and non-image assets.
 
 ### Fixed along the way
