@@ -46,6 +46,12 @@ generalized into a format with no Drupal in it.
   written; `body_html` with the `pelican` extra (the `markdown` package).
   `{static}` / `{attach}` / `{filename}` links resolve; images and documents
   are copied into `assets/`; each file's last git commit goes in `meta.git`.
+- `wordpress-to-toadshade` reads **shortcodes** in classic content: WPBakery
+  rows, columns, headings and base64 `[vc_raw_html]`, theme shortcode packs,
+  `[caption]`, and the Shortcode block become `shortcode-{name}` components
+  (attributes as props, nested shortcodes in a `content` slot, images named
+  by attachment id or URL copied into `assets/`). New options `--front-page`,
+  `--ids` and `--skip-postmeta`. Built against a 2017 WPBakery agency site.
 - Worked example bundle with nested slots, image and non-image assets.
 
 ### Fixed along the way

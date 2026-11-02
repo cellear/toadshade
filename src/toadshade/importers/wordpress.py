@@ -13,8 +13,11 @@ The split follows `base.py`:
     WxrFile              streams the XML with iterparse, yields plain item
                          dicts, and has never heard of Toadshade.
     parse_blocks()       Gutenberg's block comment grammar, into plain dicts.
+    parse_shortcodes()   WordPress's `[shortcode]` grammar, into plain dicts,
+                         for classic content built with page builders.
     WordPressToToadshade turns an item into a BundleDraft: the post's own
-                         fields first, then one component per block.
+                         fields first, then one component per block or
+                         shortcode.
 
 Standard library only. The database is not read (a later phase), and neither
 are comments or menus.
@@ -23,6 +26,8 @@ are comments or menus.
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import datetime as _dt
 import html
 import json
@@ -279,6 +284,189 @@ def autop(text: str) -> str:
 
 
 # --------------------------------------------------------------------------
+# 2b. Shortcodes — `[name attr="v"]inner[/name]`, into plain dicts
+# --------------------------------------------------------------------------
+#
+# Classic content from page builders (WPBakery's `[vc_row]`, a theme's
+# `[ut_service_column]`) is nothing but shortcodes, and a WXR file carries
+# them unexpanded. WordPress only treats *registered* names as shortcodes and
+# leaves `[other text]` alone; an export file does not say what was
+# registered, so this parser treats a name as a shortcode when it has a
+# closing tag somewhere in the same document, is written self-closing, or
+# belongs to a page builder or core family it knows about.
+
+#: `[name attrs]`, `[/name]`, `[name attrs /]`, and `[[escaped]]`.
+SHORTCODE_TAG = re.compile(
+    r"\[(?P<escape>\[?)(?P<closer>/)?(?P<name>[a-zA-Z_][\w-]*)(?![\w-])"
+    r"(?P<attrs>[^\]]*?)(?P<void>/)?\](?P<escape_end>\]?)"
+)
+#: name="v", name='v', name=v, "v", v — as `shortcode_parse_atts()` reads them.
+SHORTCODE_ATTR = re.compile(
+    r"""([\w-]+)\s*=\s*"([^"]*)"(?:\s|$)|([\w-]+)\s*=\s*'([^']*)'(?:\s|$)"""
+    r"""|([\w-]+)\s*=\s*([^\s'"]+)(?:\s|$)|"([^"]*)"(?:\s|$)|'([^']*)'(?:\s|$)|(\S+)(?:\s|$)"""
+)
+#: Families whose names are shortcodes even when a tag stands alone: core,
+#: WPBakery (`vc_`), Visual Composer (`vcv_`), United Themes (`ut_`), CF7.
+KNOWN_SHORTCODE_PREFIXES = ("vc_", "vcv_", "ut_")
+KNOWN_SHORTCODES = {
+    "caption", "wp_caption", "gallery", "playlist", "audio", "video", "embed",
+    "contact-form-7", "contact-form",
+}
+#: Shortcode attributes that name an image, by attachment id or by URL.
+IMAGE_ATTRS = ("image", "images", "img", "avatar", "bg_image", "background_image",
+               "parallax_image", "thumbnail", "src")
+BACKGROUND_URL = re.compile(r"background-image:\s*url\((['\"]?)([^)'\"]+)\1\)")
+
+
+def parse_shortcode_attrs(text: str) -> tuple:
+    """Attributes into a dict and a list of positional (unnamed) values."""
+    named: dict = {}
+    positional: list = []
+    text = re.sub(r"[ ​]+", " ", text or "")
+    for m in SHORTCODE_ATTR.finditer(text.strip()):
+        if m.group(1):
+            named[m.group(1)] = m.group(2)
+        elif m.group(3):
+            named[m.group(3)] = m.group(4)
+        elif m.group(5):
+            named[m.group(5)] = m.group(6)
+        elif m.group(7) is not None:
+            positional.append(m.group(7))
+        elif m.group(8) is not None:
+            positional.append(m.group(8))
+        elif m.group(9):
+            positional.append(m.group(9))
+    return named, positional
+
+
+def is_known_shortcode(name: str) -> bool:
+    lowered = name.lower()
+    return lowered in KNOWN_SHORTCODES or lowered.startswith(KNOWN_SHORTCODE_PREFIXES)
+
+
+def parse_shortcodes(document: str) -> list:
+    """Classic content into a list of text and shortcode nodes.
+
+    A text node is `{"name": None, "text": "..."}`. A shortcode node is
+    `{"name": "vc_row", "attrs": {...}, "positional": [...], "content":
+    [nodes], "inner": "raw inner string", "self_closing": bool}`.
+    `[[escaped]]` comes back as text with one pair of brackets removed, as
+    WordPress renders it. An opening tag with no closing tag is self-closing.
+    When nothing in the document is a shortcode, the result is one text node.
+    """
+    document = document or ""
+    matches = list(SHORTCODE_TAG.finditer(document))
+    closers: dict = {}
+    for m in matches:
+        if m.group("closer") and not m.group("escape"):
+            closers[m.group("name")] = closers.get(m.group("name"), 0) + 1
+
+    def counts_as_shortcode(m) -> bool:
+        name = m.group("name")
+        return bool(m.group("void")) or closers.get(name, 0) > 0 or is_known_shortcode(name)
+
+    output: list = []
+    stack: list = []
+
+    def add_text(text):
+        if not text:
+            return
+        target = stack[-1]["content"] if stack else output
+        if target and target[-1]["name"] is None:
+            target[-1]["text"] += text
+        else:
+            target.append({"name": None, "text": text})
+
+    def attach(node):
+        (stack[-1]["content"] if stack else output).append(node)
+
+    pos = 0
+    skip_until = -1
+    for m in matches:
+        if m.start() < skip_until:
+            continue
+        name = m.group("name")
+        if m.group("escape"):
+            # `[[name]]` or `[[name]…[/name]]`: literal, minus one bracket layer.
+            end = m.end()
+            if not m.group("escape_end"):
+                closer = re.compile(r"\[/" + re.escape(name) + r"\]\]").search(document, end)
+                if closer:
+                    end = closer.end()
+            add_text(document[pos:m.start()] + document[m.start() + 1:end - 1])
+            pos = end
+            skip_until = end
+            continue
+        if not counts_as_shortcode(m):
+            continue
+        add_text(document[pos:m.start()])
+        pos = m.end()
+        if m.group("closer"):
+            if any(node["name"] == name for node in stack):
+                while stack:
+                    node = stack.pop()
+                    node["inner"] = document[node["_start"]:m.start()]
+                    del node["_start"]
+                    attach(node)
+                    if node["name"] == name:
+                        break
+                    closers[node["name"]] = closers.get(node["name"], 1) - 1
+                closers[name] -= 1
+            else:
+                add_text(m.group(0))   # a closer with nothing open stays text
+            continue
+        attrs, positional = parse_shortcode_attrs(m.group("attrs"))
+        node = {"name": name, "attrs": attrs, "positional": positional, "content": [],
+                "inner": "", "self_closing": False, "_start": m.end()}
+        if m.group("void") or closers.get(name, 0) <= 0:
+            node["self_closing"] = True
+            del node["_start"]
+            attach(node)
+        else:
+            stack.append(node)
+    add_text(document[pos:])
+    while stack:                      # unclosed openers are closed at the end
+        node = stack.pop()
+        node["inner"] = document[node["_start"]:]
+        del node["_start"]
+        attach(node)
+    return output or [{"name": None, "text": ""}]
+
+
+def has_shortcodes(nodes: list) -> bool:
+    return any(node["name"] is not None for node in nodes)
+
+
+def decode_raw_html(payload: str):
+    """WPBakery stores `[vc_raw_html]` content as base64(rawurlencode(html)).
+    Returns the HTML, or None when the payload is not that."""
+    compact = re.sub(r"\s+", "", payload or "")
+    if not compact:
+        return ""
+    try:
+        raw = base64.b64decode(compact + "=" * (-len(compact) % 4))
+        return unquote(raw.decode("utf-8"))
+    except (ValueError, binascii.Error, UnicodeDecodeError):
+        return None
+
+
+def shortcode_type(name: str) -> str:
+    """`vc_row` as `shortcode-vc_row`; the shortcode name is kept verbatim so
+    a destination profile can map each page-builder element by name."""
+    return f"shortcode-{name}"
+
+
+def font_container(value: str) -> dict:
+    """WPBakery's `tag:h2|font_size:3em|text_align:center` into a dict."""
+    out = {}
+    for part in (value or "").split("|"):
+        key, _, val = part.partition(":")
+        if key:
+            out[key.strip()] = unquote(val.strip())
+    return out
+
+
+# --------------------------------------------------------------------------
 # 3. Items into bundles
 # --------------------------------------------------------------------------
 
@@ -290,6 +478,12 @@ INTERNAL_TYPES = {
 }
 #: Statuses that are not content: an editor's never-saved draft, and the bin.
 SKIPPED_STATUSES = {"auto-draft", "trash"}
+#: Blocks whose inner HTML is classic content, shortcodes included: HTML
+#: outside any block (None), the Classic block, and the Shortcode block.
+CLASSIC_BLOCKS = {None, "core/freeform", "core/shortcode"}
+#: Shortcodes whose inner HTML WordPress or the builder runs through
+#: `wpautop()` before display; everything else is kept as written.
+AUTOP_SHORTCODES = {"vc_column_text", "vc_message", "vc_toggle", "vc_tta_section"}
 #: Where WordPress puts term archives by default. WXR does not record a site's
 #: custom category or tag base, so these are an assumption (see the docs).
 TERM_BASES = {"category": "/category", "post_tag": "/tag"}
@@ -376,10 +570,122 @@ class _WordPressBundleBuilder:
         blocks = parse_blocks(item.get("content") or "")
         components = []
         for block in blocks:
+            if block["name"] in CLASSIC_BLOCKS:
+                components.extend(self.classic(block["inner_html"]))
+                continue
             component = self.block(block)
             if component is not None:
                 components.append(component)
         return components
+
+    # -- classic content and shortcodes -----------------------------------
+
+    def classic(self, markup: str) -> list:
+        """HTML outside any block: one `text` component, unless it holds
+        shortcodes, in which case one component per shortcode or text run."""
+        if not (markup or "").strip():
+            return []
+        nodes = parse_shortcodes(markup)
+        if not has_shortcodes(nodes):
+            return [self.text(autop(markup))]
+        return self.nodes(nodes)
+
+    def nodes(self, nodes: list) -> list:
+        components = []
+        for node in nodes:
+            if node["name"] is None:
+                # A run of `&nbsp;` or whitespace between shortcodes is not content.
+                if _plain_text(node["text"]) or IMG_TAG.search(node["text"]):
+                    components.append(self.text(autop(node["text"])))
+            else:
+                component = self.shortcode(node)
+                if component is not None:
+                    components.append(component)
+        return components
+
+    def shortcode(self, node: dict):
+        name = node["name"]
+        if name == "vc_raw_html":
+            decoded = decode_raw_html(node["inner"])
+            if decoded is not None:
+                extra = {k: v for k, v in node["attrs"].items() if v}
+                return self.text(decoded, label="Raw HTML (vc_raw_html)", extra=extra)
+
+        component = {"id": self.next_id(), "type": shortcode_type(name),
+                     "label": humanize(name)}
+        props: dict = dict(node["attrs"])
+        if node["positional"]:
+            props["args"] = node["positional"]
+        slots: dict = {}
+        images: list = []
+
+        # Images named by attachment id or URL, in any attribute.
+        for key in list(props):
+            if key in IMAGE_ATTRS and isinstance(props[key], str) and props[key].strip():
+                resolved = self.image_attr(props[key])
+                if resolved is not None:
+                    props[key] = resolved
+        # A row or column background in WPBakery's inline `css=` attribute.
+        if isinstance(props.get("css"), str):
+            for _, url in BACKGROUND_URL.findall(props["css"]):
+                asset = self.asset(self.exporter.local_path_for_url(url))
+                if asset:
+                    props["background_image"] = {"$asset": asset, "alt": ""}
+                else:
+                    props["background_image_url"] = url.split("?")[0]
+                break
+        if name in ("caption", "wp_caption") and isinstance(props.get("id"), str):
+            resolved = self.image_attr(props["id"])     # `id="attachment_4440"`
+            if resolved is not None:
+                props["image"] = resolved
+        if name == "vc_custom_heading":
+            props["heading"] = html.unescape(props.pop("text", ""))
+            container = font_container(props.get("font_container", ""))
+            if re.fullmatch(r"h[1-6]", container.get("tag", "")):
+                props["level"] = int(container["tag"][1])
+
+        if node["content"] and has_shortcodes(node["content"]):
+            children = self.nodes(node["content"])
+            if children:
+                slots["content"] = children
+        elif node["inner"].strip():
+            inner_html = autop(node["inner"]) if name in AUTOP_SHORTCODES else node["inner"].strip()
+            markdown = html_to_markdown(
+                inner_html, image=lambda src, alt: self.inline_image(src, alt, images))
+            if markdown.strip():
+                props["body"] = markdown
+                props["body_html"] = inner_html
+        if images:
+            slots["images"] = images
+
+        component["props"] = props
+        if slots:
+            component["slots"] = slots
+        return component
+
+    def image_attr(self, value: str):
+        """An attribute holding `3843`, `3843,3844`, `attachment_3843` or an
+        upload URL: an asset reference (or a list of them) when the file is
+        local, else None to leave the attribute as it was."""
+        value = value.strip()
+        ids = re.fullmatch(r"(?:attachment_)?(\d+(?:\s*,\s*\d+)*)", value)
+        refs = []
+        if ids:
+            for attachment_id in re.split(r"\s*,\s*", ids.group(1)):
+                attachment = self.exporter.index()["attachments"].get(int(attachment_id))
+                asset = self.asset(self.exporter.local_path_for_attachment(attachment))
+                if asset:
+                    refs.append({"$asset": asset,
+                                 "alt": (attachment or {}).get("alt") or (attachment or {}).get("title") or ""})
+        elif UPLOADS in value:
+            attachment = self.exporter.index()["attachments_by_url"].get(SIZE_SUFFIX.sub("", value.split("?")[0]))
+            path = self.exporter.local_path_for_attachment(attachment) or self.exporter.local_path_for_url(value)
+            asset = self.asset(path)
+            if asset:
+                refs.append({"$asset": asset, "alt": (attachment or {}).get("alt", "")})
+        if not refs:
+            return None
+        return refs[0] if len(refs) == 1 and "," not in value else refs
 
     def block(self, block: dict, depth: int = 0):
         if block["name"] is None:
@@ -418,12 +724,13 @@ class _WordPressBundleBuilder:
             component["slots"] = slots
         return component
 
-    def text(self, body_html: str) -> dict:
-        component = {"id": self.next_id(), "type": "text", "label": "Classic content"}
+    def text(self, body_html: str, label: str = "Classic content", extra: dict | None = None) -> dict:
+        component = {"id": self.next_id(), "type": "text", "label": label}
         images: list = []
         component["props"] = {
             "body": html_to_markdown(body_html, image=lambda src, alt: self.inline_image(src, alt, images)),
             "body_html": body_html,
+            **(extra or {}),
         }
         if images:
             component["slots"] = {"images": images}
@@ -496,13 +803,21 @@ class WordPressToToadshade(Exporter):
     name = "wordpress-to-toadshade"
 
     def __init__(self, source, content_root, uploads_dir=None, post_types=None,
-                 sections=None, stop_after=None):
+                 sections=None, stop_after=None, front_page=None, ids=None, skip_postmeta=None):
         super().__init__(source, content_root)
+        #: Postmeta key prefixes left out of `meta.postmeta`, for a theme or
+        #: plugin that wrote dozens of settings keys per page (`ut_`, `_wpb_`).
+        self.skip_postmeta = tuple(p for p in (skip_postmeta or []) if p)
         self.wxr = source if isinstance(source, WxrFile) else WxrFile(source)
         self.uploads_dir = Path(uploads_dir) if uploads_dir else None
         self.post_types = set(post_types) if post_types else None
+        #: Only these post IDs, for a hand-picked sample. None means all.
+        self.ids = {int(i) for i in ids} if ids else None
         self.sections = dict(sections or {})
         self.stop_after = stop_after
+        #: The `page_on_front` option, which WXR does not carry: that item's
+        #: alias becomes `/` and its bundle is filed at `home/`.
+        self.front_page = int(front_page) if front_page else None
         self._index = None
         self._placement = None
 
@@ -511,6 +826,8 @@ class WordPressToToadshade(Exporter):
     def wanted(self, item: dict) -> bool:
         post_type = item.get("post_type") or ""
         if post_type in INTERNAL_TYPES or item.get("status") in SKIPPED_STATUSES:
+            return False
+        if self.ids is not None and item.get("post_id") not in self.ids:
             return False
         return not self.post_types or post_type in self.post_types
 
@@ -564,7 +881,8 @@ class WordPressToToadshade(Exporter):
 
         site = self.wxr.site
         author = site["authors"].get(item.get("creator") or "", {})
-        postmeta = {k: v for k, v in (item.get("postmeta") or {}).items() if not k.startswith("_")}
+        postmeta = {k: v for k, v in (item.get("postmeta") or {}).items()
+                    if not k.startswith("_") and not k.startswith(self.skip_postmeta)}
         meta = {
             "source": f"wordpress:{item.get('post_id')}",
             "generator": f"{self.name} {__version__}",
@@ -611,6 +929,8 @@ class WordPressToToadshade(Exporter):
         the path is built from `post_name` and its parent pages, or failing
         that `/{post_type}/{id}`.
         """
+        if self.front_page and item.get("post_id") == self.front_page:
+            return "/"
         link = urlparse(item.get("link") or "")
         path = link.path
         site = self.wxr.site
@@ -704,6 +1024,14 @@ def main(argv=None) -> int:
     parser.add_argument("--post-types", help="comma-separated post types to include (default: all "
                                              "except WordPress's internal types)")
     parser.add_argument("--stop-after", type=int, help="stop after this many items")
+    parser.add_argument("--ids", metavar="ID,ID,...",
+                        help="export only these post IDs (a hand-picked sample)")
+    parser.add_argument("--front-page", type=int, metavar="ID",
+                        help="post ID of the static front page (the page_on_front option, which "
+                             "WXR does not record); its alias becomes / and it is filed at home/")
+    parser.add_argument("--skip-postmeta", metavar="PREFIX,PREFIX,...",
+                        help="leave postmeta keys with these prefixes out of meta.postmeta, "
+                             "e.g. ut_,slide_template for a theme's per-page settings")
     parser.add_argument("--no-render", action="store_true",
                         help="skip writing the {slug}.html previews")
     args = parser.parse_args(argv)
@@ -720,6 +1048,9 @@ def main(argv=None) -> int:
             pair.strip().split("=", 1) for pair in (args.sections or "").split(",") if "=" in pair
         ),
         stop_after=args.stop_after,
+        front_page=args.front_page,
+        ids=[i.strip() for i in args.ids.split(",") if i.strip()] if args.ids else None,
+        skip_postmeta=[p.strip() for p in (args.skip_postmeta or "").split(",") if p.strip()],
     )
 
     count = 0

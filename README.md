@@ -156,10 +156,12 @@ backdrop-to-toadshade content/ --db mysql://user@host/db \
 ```
 
 `wordpress-to-toadshade` reads a WordPress export file (Tools → Export) with
-nothing but the standard library, turning Gutenberg blocks into components:
+nothing but the standard library, turning Gutenberg blocks, and the
+shortcodes of page-builder content, into components:
 
 ```bash
-wordpress-to-toadshade content/ export.xml --uploads-dir wp-content/uploads --sections post=blog
+wordpress-to-toadshade content/ export.xml --uploads-dir wp-content/uploads \
+    --sections post=blog --front-page 3712
 ```
 
 `pelican-to-toadshade` reads a Pelican static site's Markdown source and
