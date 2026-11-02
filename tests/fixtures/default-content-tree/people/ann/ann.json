@@ -1,0 +1,21 @@
+{
+  "toadshade": "0.1",
+  "slug": "ann",
+  "title": "Ann",
+  "alias": "/people/ann",
+  "components": [
+    {
+      "id": "s1",
+      "type": "taxonomy_term-person",
+      "props": {
+        "title": "Ann"
+      }
+    }
+  ],
+  "meta": {
+    "source": "test:taxonomy_term/ann",
+    "entity_type": "taxonomy_term",
+    "bundle": "person",
+    "weight": 0
+  }
+}

@@ -1,0 +1,3 @@
+# Bob
+
+*alias: `/people/bob`*

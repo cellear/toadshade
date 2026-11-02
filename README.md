@@ -189,6 +189,22 @@ Canvas pages, and resolves `$asset` references to media entities by SHA-256
 content hash, so the same photo colocated in six bundles becomes one media
 entity on import.
 
+The first one in this repo is `toadshade-to-default-content`, which writes a
+content tree as Drupal **Default Content** (the YAML-per-entity folder that
+both the contrib `default_content` module and core's recipe system import),
+with a `recipe.yml` so the output applies with `drush recipe:apply`:
+
+```bash
+pip install "toadshade[default-content]"      # PyYAML
+toadshade-to-default-content content/ out/ --report out/MAPPING-REPORT.md
+```
+
+It maps every bundle onto a plain site's content model (one node type, one
+vocabulary, one image field) and reports what that flattened. The contract is
+[`src/toadshade/destinations/base.py`](src/toadshade/destinations/base.py) and
+the rationale, including why the package is called `destinations`, is in
+[AMS/DOC/destinations.md](AMS/DOC/destinations.md).
+
 ## Status
 
 0.1, draft. The format is in use in one real Drupal project's lineage and is

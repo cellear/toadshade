@@ -1,0 +1,3 @@
+# Collide
+
+*alias: `/posts/collide`*

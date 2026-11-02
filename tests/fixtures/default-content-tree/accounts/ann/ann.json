@@ -1,0 +1,27 @@
+{
+  "toadshade": "0.1",
+  "slug": "ann",
+  "title": "ann",
+  "alias": "/accounts/ann",
+  "components": [
+    {
+      "id": "s1",
+      "type": "user-user",
+      "props": {
+        "title": "ann",
+        "roles": [
+          "editor"
+        ]
+      }
+    }
+  ],
+  "meta": {
+    "source": "test:user/2",
+    "entity_type": "user",
+    "bundle": "user",
+    "id": 2,
+    "status": 1,
+    "created": "2021-06-18T00:52:50+00:00",
+    "timezone": "America/Los_Angeles"
+  }
+}

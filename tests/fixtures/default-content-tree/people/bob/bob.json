@@ -1,0 +1,21 @@
+{
+  "toadshade": "0.1",
+  "slug": "bob",
+  "title": "Bob",
+  "alias": "/people/bob",
+  "components": [
+    {
+      "id": "s1",
+      "type": "taxonomy_term-person",
+      "props": {
+        "title": "Bob"
+      }
+    }
+  ],
+  "meta": {
+    "source": "test:taxonomy_term/bob",
+    "entity_type": "taxonomy_term",
+    "bundle": "person",
+    "weight": 0
+  }
+}

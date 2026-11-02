@@ -1,0 +1,3 @@
+# Hello
+
+*alias: `/posts/hello`*
