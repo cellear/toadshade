@@ -200,7 +200,20 @@ toadshade-to-default-content content/ out/ --report out/MAPPING-REPORT.md
 ```
 
 It maps every bundle onto a plain site's content model (one node type, one
-vocabulary, one image field) and reports what that flattened. The contract is
+vocabulary, one image field) and reports what that flattened; with `--mapping`
+it targets a Drupal site modelled on the source instead.
+
+The second is `toadshade-to-wxr`, which writes a tree as a WordPress eXtended
+RSS file (WXR 1.2) for `wp import`: custom post types with meta, custom
+taxonomies, Gutenberg blocks, attachments, menus, deterministic ids, and a
+`redirects.json` of every path that moved. Standard library only:
+
+```bash
+toadshade-to-wxr content/ wxr/site.wxr --mapping mapping.json --site-dir _site \
+    --base-url https://example.ddev.site --uploads-dir wxr/uploads --report wxr/MAPPING-REPORT.md
+```
+
+The contract is
 [`src/toadshade/destinations/base.py`](src/toadshade/destinations/base.py) and
 the rationale, including why the package is called `destinations`, is in
 [AMS/DOC/destinations.md](AMS/DOC/destinations.md).

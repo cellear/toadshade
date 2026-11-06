@@ -56,6 +56,7 @@ wordpress-to-toadshade = "toadshade.importers.wordpress:main"
 pelican-to-toadshade = "toadshade.importers.pelican:main"
 wagtail-to-toadshade = "toadshade.importers.wagtail:main"
 toadshade-to-default-content = "toadshade.destinations.default_content:main"
+toadshade-to-wxr = "toadshade.destinations.wxr:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/toadshade"]
