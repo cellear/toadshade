@@ -1,0 +1,34 @@
+{
+  "_note": "Mapping for tests/fixtures/default-content-tree: a destination modelled on the synthetic source. See src/toadshade/destinations/mapping.py.",
+  "bundles": {
+    "taxonomy_term-gig": {"vocabulary": "gig"},
+    "taxonomy_term-person": {"vocabulary": "person"},
+    "node-post": {"type": "post"},
+    "layout-splash": {
+      "type": "landing",
+      "slots": {"top": "field_hero", "content": "body"},
+      "drop": ["menu", "view"],
+      "ignore": ["slogan"]
+    }
+  },
+  "fields": {
+    "field_venue": {"type": "string"},
+    "field_date": {"type": "date"},
+    "field_hide": {"type": "boolean", "unpublish": true},
+    "field_people": {"type": "entity_reference", "target": "taxonomy_term"},
+    "field_gig": {"type": "entity_reference", "target": "taxonomy_term"},
+    "field_recording": {"type": "link"},
+    "field_url": {"type": "link"},
+    "field_image": {"type": "image"},
+    "field_photo": {"type": "image"},
+    "field_hero": {"type": "image"},
+    "field_notes": {"type": "file"},
+    "field_audio": {"type": "file"},
+    "field_iframe": {"type": "text", "format": "iframable"}
+  },
+  "formats": {"filtered_html": "basic_html", "full_html": "full_html", "iframable": "iframable", "iframe": "iframable", "*": "basic_html"},
+  "users": {"/accounts/ann": 7},
+  "roles": {"editor": "content_editor"},
+  "menus": {"main-menu": "main", "menu-footer-menu": "footer"},
+  "timezone": "America/Los_Angeles"
+}

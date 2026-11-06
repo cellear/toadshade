@@ -1,0 +1,130 @@
+{
+  "_generator": "make_default_content_tree.py",
+  "menus": [
+    {
+      "name": "main-menu",
+      "title": "Primary navigation",
+      "links": [
+        {
+          "mlid": 1,
+          "title": "Home",
+          "path": "<front>",
+          "target": {
+            "path": "<front>",
+            "alias": "/",
+            "bundle": "home"
+          },
+          "weight": -50,
+          "hidden": false,
+          "expanded": false,
+          "provided_by": "editor",
+          "children": []
+        },
+        {
+          "mlid": 2,
+          "title": "Hello",
+          "path": "node/10",
+          "target": {
+            "path": "node/10",
+            "alias": "/posts/hello",
+            "bundle": "posts/hello"
+          },
+          "weight": -49,
+          "hidden": false,
+          "expanded": false,
+          "provided_by": "editor",
+          "children": [
+            {
+              "mlid": 3,
+              "title": "Drafts",
+              "path": "node/11",
+              "target": {
+                "path": "node/11",
+                "alias": "/posts/markdown-only",
+                "bundle": "posts/markdown-only"
+              },
+              "weight": 0,
+              "hidden": true,
+              "expanded": false,
+              "provided_by": "editor",
+              "children": []
+            }
+          ]
+        },
+        {
+          "mlid": 4,
+          "title": "Photos",
+          "path": "photos",
+          "target": {
+            "path": "photos",
+            "alias": "/photos",
+            "bundle": null
+          },
+          "weight": -48,
+          "hidden": false,
+          "expanded": false,
+          "provided_by": "system",
+          "children": []
+        },
+        {
+          "mlid": 5,
+          "title": "Label",
+          "path": "https://example.com/label",
+          "target": {
+            "path": "https://example.com/label",
+            "alias": null,
+            "bundle": null,
+            "external": true
+          },
+          "weight": 0,
+          "hidden": false,
+          "expanded": false,
+          "provided_by": "editor",
+          "children": []
+        }
+      ]
+    },
+    {
+      "name": "menu-footer-menu",
+      "title": "Footer",
+      "links": [
+        {
+          "mlid": 6,
+          "title": "About the band",
+          "path": "node/10",
+          "target": {
+            "path": "node/10",
+            "alias": "/posts/hello",
+            "bundle": "posts/hello"
+          },
+          "weight": 0,
+          "hidden": false,
+          "expanded": false,
+          "provided_by": "editor",
+          "children": []
+        }
+      ]
+    },
+    {
+      "name": "user-menu",
+      "title": "Accounts",
+      "links": [
+        {
+          "mlid": 7,
+          "title": "Log in",
+          "path": "user/login",
+          "target": {
+            "path": "user/login",
+            "alias": "/user/login",
+            "bundle": null
+          },
+          "weight": 0,
+          "hidden": false,
+          "expanded": false,
+          "provided_by": "system",
+          "children": []
+        }
+      ]
+    }
+  ]
+}

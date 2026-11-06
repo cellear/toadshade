@@ -94,6 +94,28 @@ def main() -> None:
         "meta": {"source": "test:taxonomy_term/1", "entity_type": "taxonomy_term", "bundle": "gig", "id": 1, "weight": 3, "langcode": "und"},
     }, {"assets/flyer.png": FLYER, "assets/unused.png": OTHER})
 
+    # A hidden gig: with a mapping that says field_hide unpublishes, this term is
+    # written with status false. Its mp3 is a `file` child for a file field.
+    bundle("gigs/secret-gig", {
+        "title": "Secret Gig",
+        "alias": "/gigs/secret-gig",
+        "components": [{
+            "id": "s1", "type": "taxonomy_term-gig",
+            "props": {
+                "title": "Secret Gig",
+                "field_venue": "Someone's basement",
+                "field_date": "1987-07-04",
+                "field_hide": True,
+                "field_recording": [{"input": "https://youtu.be/abc123", "video_id": "abc123"}],
+            },
+            "slots": {
+                "field_audio": [{"id": "s2", "type": "file", "label": "MP3", "props": {"file": {"$asset": "assets/tape.mp3"}}}],
+                "field_iframe": [{"id": "s3", "type": "text", "props": {"body_html": "<p><iframe src=\"https://archive.org/embed/secret\"></iframe></p>", "format": "iframe"}}],
+            },
+        }],
+        "meta": {"source": "test:taxonomy_term/2", "entity_type": "taxonomy_term", "bundle": "gig", "id": 2, "weight": 0, "langcode": "und"},
+    }, {"assets/tape.mp3": b"ID3fake-mp3-bytes"})
+
     for name, label in (("ann", "Ann"), ("bob", "Bob")):
         bundle(f"people/{name}", {
             "title": label,
@@ -189,6 +211,34 @@ def main() -> None:
     }, {"assets/other.png": OTHER})
 
 
+def write_site() -> None:
+    """`_site/menus.json`, as a Backdrop export's sidecar writes it, in a
+    sibling folder so `find_bundles` never mistakes it for content."""
+    site = ROOT.parent / "default-content-site"
+    site.mkdir(parents=True, exist_ok=True)
+    menus = {
+        "_generator": "make_default_content_tree.py",
+        "menus": [
+            {"name": "main-menu", "title": "Primary navigation", "links": [
+                {"mlid": 1, "title": "Home", "path": "<front>", "target": {"path": "<front>", "alias": "/", "bundle": "home"}, "weight": -50, "hidden": False, "expanded": False, "provided_by": "editor", "children": []},
+                {"mlid": 2, "title": "Hello", "path": "node/10", "target": {"path": "node/10", "alias": "/posts/hello", "bundle": "posts/hello"}, "weight": -49, "hidden": False, "expanded": False, "provided_by": "editor", "children": [
+                    {"mlid": 3, "title": "Drafts", "path": "node/11", "target": {"path": "node/11", "alias": "/posts/markdown-only", "bundle": "posts/markdown-only"}, "weight": 0, "hidden": True, "expanded": False, "provided_by": "editor", "children": []},
+                ]},
+                {"mlid": 4, "title": "Photos", "path": "photos", "target": {"path": "photos", "alias": "/photos", "bundle": None}, "weight": -48, "hidden": False, "expanded": False, "provided_by": "system", "children": []},
+                {"mlid": 5, "title": "Label", "path": "https://example.com/label", "target": {"path": "https://example.com/label", "alias": None, "bundle": None, "external": True}, "weight": 0, "hidden": False, "expanded": False, "provided_by": "editor", "children": []},
+            ]},
+            {"name": "menu-footer-menu", "title": "Footer", "links": [
+                {"mlid": 6, "title": "About the band", "path": "node/10", "target": {"path": "node/10", "alias": "/posts/hello", "bundle": "posts/hello"}, "weight": 0, "hidden": False, "expanded": False, "provided_by": "editor", "children": []},
+            ]},
+            {"name": "user-menu", "title": "Accounts", "links": [
+                {"mlid": 7, "title": "Log in", "path": "user/login", "target": {"path": "user/login", "alias": "/user/login", "bundle": None}, "weight": 0, "hidden": False, "expanded": False, "provided_by": "system", "children": []},
+            ]},
+        ],
+    }
+    (site / "menus.json").write_text(json.dumps(menus, indent=2) + "\n", encoding="utf-8")
+
+
 if __name__ == "__main__":
     main()
+    write_site()
     print(ROOT)
