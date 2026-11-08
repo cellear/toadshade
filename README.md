@@ -13,9 +13,13 @@ content/visit/trail-guide/
     └── boardwalk.jpg
 ```
 
-No database. No manifest. No export step. The folder already is the map —
-`tree` shows you the information architecture, `git diff` shows you one page,
-and `mv` moves a page.
+No database. No hand-maintained index. No export step. The tree is
+definitive: `tree` shows you the content, `git diff` shows you one page, and
+`mv` moves a page. A `toadshade.json` manifest says where the tree came from,
+a derived `index.json` lists what is in it, and `toadshade status` checks the
+listing against the tree, so nothing can live only in the index. Comments
+travel inside the page they belong to (`attached`), and whatever a site keeps
+outside its pages travels in `_site/`. The folder already is the map.
 
 ---
 
@@ -220,9 +224,13 @@ the rationale, including why the package is called `destinations`, is in
 
 ## Status
 
-0.1, draft. The format is in use in one real Drupal project's lineage and is
-otherwise unproven. Markdown → JSON round-tripping is the main gap; see
-[SPEC.md](SPEC.md) §9.
+0.1 is the last complete version; [SPEC.md](SPEC.md) is a **0.2 draft**
+(2026-11-07) written after six real sites were exported in October 2026. 0.2
+adds a type-first layout, `parent`/`order`, `attached` comments (implemented
+for Drupal and Backdrop), a manifest and derived index, `_site/` for
+everything that is not a page, and a rule that nothing is dropped silently.
+Most of it is ahead of the code; SPEC §9 lists what remains. Markdown → JSON
+round-tripping is still the oldest gap.
 
 ## Prior art
 

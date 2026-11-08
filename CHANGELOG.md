@@ -1,5 +1,53 @@
 # Changelog
 
+## Unreleased — 0.2 draft (SPEC only, 2026-11-07)
+
+`SPEC.md` is now a 0.2 draft. Nothing in this entry is implemented unless it
+says so; the draft is what the code should grow into, written after six
+sites were exported in October 2026 and every one needed something 0.1 could
+not say. Open choices are marked "(draft decision)" in the text.
+
+- **Design rules** (§1): the alias is the identity and the directory is
+  advice; nothing may live only in the index; nothing is dropped silently;
+  things that belong to a page live in its bundle.
+- **Layout** (§2): `content/<type>/<slug>/` (type-first) is the default,
+  `--layout url` mirrors the URL tree as 0.1 did. The validator warns when
+  directory and alias disagree.
+- **Bundle JSON** (§3): new top-level `type`, `parent` (the parent page's
+  alias), `order` (position among siblings) and `attached` (entities that
+  belong to the page, keyed by entity type; comments first, in the shape the
+  `drupal/comments-attached` branch writes). The component vocabulary rule
+  is "both": neutral names where the mapping is obvious, source names
+  passed through otherwise. The `embed` component from the Backdrop exporter
+  is specified. Unknown field types pass through as `$raw` values and are
+  listed in the manifest's gaps table. `listing` is named as a candidate.
+- **Markdown and preview** (§4, §5): a `## Comments` discussion after the
+  components, numbered `C1`, `C1.1`; body headings sit below their
+  component's heading; `embed` and `$raw` rendering rules; a tree-level
+  `index.html` and `README.md` rendered from the manifest and index.
+- **Validation** (§6): duplicate alias is an error; directory-vs-alias,
+  unresolved `parent` and a `parent` that names no sibling are warnings;
+  `attached` and `$raw` shape checks; `toadshade status` regenerates the
+  index and diffs it against the stored one.
+- **The tree** (new §7a): `toadshade.json` manifest written once by the
+  exporter (source, snapshot, exporter and commit, command, layout, flags,
+  what is in `_site/`, a machine-readable gaps table); derived `index.json`
+  (path, slug, alias, title, type, parent, order, content hash);
+  `_site/entities/<type>/<bundle>.json` in one record shape for entities
+  that belong to no page; `_site/schema.json` generated from the source's
+  field configuration; the October sidecars (`site.json`, `menus.json`,
+  `users.json`, `redirects.json`, `taxonomy/`) described as first instances
+  that may remain as conveniences.
+- **Roadmap** (§9): implement 0.2; reconcile the attached-comment shape with
+  the entity record shape; discover Drupal entity types from `key_value`; a
+  personal-data flag (data is kept by default); a documented `meta` subset;
+  dates with offsets.
+- `README.md`: the "no manifest" paragraph replaced; status updated.
+
+Not done here: `schema/bundle.schema.json` still describes 0.1 plus
+`attached`; it needs `type`, `parent`, `order` and `$raw` when the code
+catches up.
+
 ## 0.1.0 — unreleased
 
 First cut. Extracted from a Drupal Canvas page-import pipeline built in 2026,
