@@ -517,11 +517,11 @@ def test_comment_bodies_honour_text_formats(root):
 def test_comments_in_the_markdown_layer(root):
     markdown = (root / "news/spring-bloom-report/spring-bloom-report.md").read_text()
     comments = markdown[markdown.index("## Comments"):]
-    assert "### 1. Lovely report" in comments
+    assert "### C1. Lovely report" in comments
     assert "*comment: `1` · by ranger-jo · 2026-03-14T" in comments
     assert "Saw *trilliums* on the ridge trail." in comments
-    assert "#### 1.1. Re: Lovely report" in comments, "a reply nests under its parent"
-    assert "### 2. Thanks all" in comments and "### 3. Cheap boots" in comments
+    assert "#### C1.1. Re: Lovely report" in comments, "a reply nests under its parent"
+    assert "### C2. Thanks all" in comments and "### C3. Cheap boots" in comments
     assert "· unpublished*" in comments
     assert "<p>" not in comments and "<script>" not in comments
     # Comment meta lines must not look like component join keys.

@@ -333,7 +333,7 @@ def test_render_threads_attached_comments(tmp_path):
     })
     section = html[html.index('<section class="comments">'):]
     assert section.index('id="comment-1"') < section.index('id="comment-2"') < section.index('id="comment-3"')
-    assert '<span class="num">1.1</span>' in section
+    assert '<span class="num">C1.1</span>' in section
     assert "<p>one</p><p>two</p>" in section, "a body with no body_html falls back to paragraphs"
     assert "bad()" not in section and "<b>x</b>" in section
     assert 'class="comment unpublished" id="comment-2"' in section

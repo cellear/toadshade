@@ -303,9 +303,10 @@ def markdown_for(draft: BundleDraft) -> str:
 
 def comment_tree(comments: list) -> list:
     """Attached comments as ``(comment, number, depth)`` in thread order:
-    children follow their parent, siblings by `order`, numbered "1", "1.1",
-    "2". A comment whose parent is not in the list is shown at the top level
-    rather than dropped (the validator warns about it)."""
+    children follow their parent, siblings by `order`, numbered "C1", "C1.1",
+    "C2" — the C keeps a reviewer's "1.1" unambiguous between a component and
+    a reply. A comment whose parent is not in the list is shown at the top
+    level rather than dropped (the validator warns about it)."""
     ids = {c.get("id") for c in comments}
     children: dict = {}
     for comment in comments:
@@ -318,7 +319,7 @@ def comment_tree(comments: list) -> list:
 
     def visit(parent, prefix, depth):
         for i, comment in enumerate(children.get(parent, []), start=1):
-            number = f"{prefix}.{i}" if prefix else str(i)
+            number = f"{prefix}.{i}" if prefix else f"C{i}"
             out.append((comment, number, depth))
             visit(comment.get("id"), number, depth + 1)
 
