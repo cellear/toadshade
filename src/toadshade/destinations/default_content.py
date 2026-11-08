@@ -44,6 +44,12 @@ migration the list of what did not fit is the result. Run it:
 
     toadshade-to-default-content content/ out/ --report out/MAPPING-REPORT.md
 
+With `--mapping FILE` (see `mapping.py`) the destination is assumed to have
+been modelled on the source: bundles keep their types, props become typed
+field items, hidden terms are unpublished, the front page gets an alias and
+`page.front`, and `_site/menus.json` (via `--site-dir`) becomes menu links.
+Anything the mapping does not name still takes the generic path above.
+
 The output folder gets a `recipe.yml` too, so it is a Drupal recipe as it
 stands: `drush recipe:apply /path/to/out` imports it with no contrib module.
 """
@@ -69,6 +75,7 @@ from ..bundle import Bundle
 from ..importers.base import slugify
 from ..render import format_date, format_range, is_asset, is_url, looks_like_image, pretty
 from .base import Destination, entity_kind, source_bundle
+from .mapping import SLOT_TYPES, BundleSpec, FieldSpec, Mapping
 
 GENERATOR = f"toadshade-to-default-content {__version__}"
 
@@ -209,7 +216,71 @@ def markdown_to_html(text: str) -> str:
 
 
 # --------------------------------------------------------------------------
-# 3. One bundle → one body, one list of files, one list of references
+# 3. Typed values (the mapped path)
+# --------------------------------------------------------------------------
+
+
+def shift_date(value, timezone: Optional[str]) -> Optional[str]:
+    """An ISO date or date-time as `YYYY-MM-DD`.
+
+    Backdrop and Drupal 7 store a date-only field as a UTC wall-clock time
+    (`1986-12-19T08:00:00` for a show in California), so a naive time is
+    read as UTC and, when the mapping names a zone, shifted into it before
+    the day is taken. A plain date is returned as it is.
+    """
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if "T" not in text:
+        return text[:10] if re.match(r"^\d{4}-\d{2}-\d{2}$", text[:10]) else None
+    try:
+        moment = _dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=_dt.timezone.utc)
+    if timezone:
+        try:
+            from zoneinfo import ZoneInfo
+
+            moment = moment.astimezone(ZoneInfo(timezone))
+        except Exception:  # unknown zone: keep UTC rather than fail the run
+            pass
+    return moment.date().isoformat()
+
+
+def link_item(value) -> Optional[dict]:
+    """A link field item from a URL, a `Label → URL` string, or an exporter's
+    `{input|url|uri, title}` dict (Backdrop's youtube field writes `input`)."""
+    title = ""
+    url = None
+    if isinstance(value, dict):
+        url = value.get("url") or value.get("uri") or value.get("input")
+        title = str(value.get("title") or "")
+    elif isinstance(value, str):
+        match = _LINK_TEXT.match(value.strip())
+        if match:
+            url, title = match["url"], match["label"]
+        else:
+            url = value.strip()
+    if not url or not isinstance(url, str):
+        return None
+    if not is_url(url):
+        if url.startswith("/"):
+            url = "internal:" + url
+        else:
+            return None
+    return {"uri": url, "title": title, "options": {}}
+
+
+def as_bool(value) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
+
+
+# --------------------------------------------------------------------------
+# 4. One bundle → one body, one list of files, one list of references
 # --------------------------------------------------------------------------
 
 
@@ -223,6 +294,10 @@ class Composed:
     depends: dict = field(default_factory=dict)     # uuid → entity type
     files: list = field(default_factory=list)       # FileRecords used
     linked: set = field(default_factory=set)        # aliases already reported as references
+    fields: dict = field(default_factory=dict)      # mapped path: field name → list of items
+    unpublish: bool = False                         # mapped path: a hide flag was set
+    body_format: Optional[str] = None               # mapped path: format of the body's text
+    spec: Optional[BundleSpec] = None
 
 
 class _Composer:
@@ -232,6 +307,9 @@ class _Composer:
     the term field, a file entity) or in the body, so the page loses layout and
     typing but not words. The owner `writer` supplies the file store, the
     alias index and the report.
+
+    With a mapping, `mapped_top()` first moves the props and slots the mapping
+    names into typed field items; whatever it leaves behind takes this path.
     """
 
     def __init__(self, writer: "ToadshadeToDefaultContent", bundle: Bundle, kind: str):
@@ -244,7 +322,10 @@ class _Composer:
         self.parts: list = []
         self.consumed_ids: set = set()
         self.by_name: dict = {}
-        self._wants_cover = kind == "node" and bool(writer.image_field)
+        self.spec = writer.bundle_spec_for(bundle)
+        self.out.spec = self.spec
+        self.mapped = self.spec is not None and not self.spec.collapse
+        self._wants_cover = kind == "node" and bool(writer.image_field) and not self.mapped
 
     # -- assets -----------------------------------------------------------
 
@@ -333,7 +414,7 @@ class _Composer:
         everything else is a link only, and the report says so."""
         target_kind = entity_kind(target)
         in_set = target in self.w.selected
-        if target_kind == "taxonomy_term" and self.kind == "node" and self.w.tags_field and in_set:
+        if target_kind == "taxonomy_term" and self.kind == "node" and self.w.tags_field and in_set and not self.mapped:
             target_uuid = self.w.uuid_for(target)
             if target_uuid not in self.out.term_refs:
                 self.out.term_refs.append(target_uuid)
@@ -341,7 +422,12 @@ class _Composer:
         elif target_kind == "taxonomy_term" and not in_set:
             self.w.report.lost(self.bundle, "reference-link-only", f"term `{target.data.get('alias')}` is not in this conversion; kept as a link")
         else:
-            why = "a term cannot hold entity references in the generic mapping" if self.kind == "taxonomy_term" else f"the generic node type has no field for a {target_kind} reference"
+            if self.mapped:
+                why = "no mapped field accepts this reference"
+            elif self.kind == "taxonomy_term":
+                why = "a term cannot hold entity references in the generic mapping"
+            else:
+                why = f"the generic node type has no field for a {target_kind} reference"
             self.w.report.lost(self.bundle, "reference-link-only", f"`{target.data.get('alias')}`: {why}; kept as a link")
 
     def figure(self, record: FileRecord, ref: dict) -> str:
@@ -355,6 +441,206 @@ class _Composer:
         label = html.escape(str(ref.get("title") or ref.get("alt") or record.name))
         return f'<p><a href="{record.url}">{label}</a></p>'
 
+    # -- the mapped path --------------------------------------------------
+
+    def mapped_top(self, component: dict) -> dict:
+        """Move the props and slot children the mapping names into typed field
+        items, and drop what the destination places by configuration. Returns
+        a copy of the component holding only what the generic path should
+        still see."""
+        spec = self.spec
+        props = dict(component.get("props") or {})
+        slots = {name: list(children) for name, children in (component.get("slots") or {}).items()}
+
+        for name in list(props):
+            if name in HEADING_PROPS:
+                continue
+            if name in spec.ignore:
+                props.pop(name)
+                self.w.report.lost(self.bundle, "prop-ignored", f"`{name}` is left out by the mapping")
+                continue
+            fspec = self.w.mapping.field_spec(name, spec)
+            if fspec is None or fspec.type in SLOT_TYPES:
+                continue  # unmapped, or a kind that lives in slots: generic path
+            items = self.prop_items(name, props[name], fspec)
+            if items is None:
+                continue  # could not be typed; reported, generic path
+            props.pop(name)
+            if items:
+                self.out.fields[name] = items
+
+        for slot_name in list(slots):
+            kept = []
+            for child in slots[slot_name]:
+                if child.get("type") in spec.drop:
+                    cprops = child.get("props") or {}
+                    what = ", ".join(f"{k}={v}" for k, v in cprops.items() if k not in SILENT_PROPS and not isinstance(v, (dict, list)))
+                    self.w.report.lost(self.bundle, "placed-by-config", f"`{child.get('type')}` in slot `{slot_name}` ({what}) is placed by the destination's configuration, not imported as content")
+                    continue
+                kept.append(child)
+            target = spec.slots.get(slot_name, slot_name)
+            fspec = None if target == "body" else self.w.mapping.field_spec(target, spec)
+            if fspec is not None and fspec.type in SLOT_TYPES:
+                remaining = []
+                for child in kept:
+                    if child.get("type") in SLOT_TYPES[fspec.type]:
+                        item_ = self.slot_item(child, fspec)
+                        if item_ is not None:
+                            self.out.fields.setdefault(target, []).append(item_)
+                        continue  # consumed (or reported as missing) either way
+                    remaining.append(child)
+                kept = remaining
+            if kept:
+                slots[slot_name] = kept
+            else:
+                slots.pop(slot_name)
+
+        return {**component, "props": props, "slots": slots}
+
+    def prop_items(self, name: str, value, fspec: FieldSpec) -> Optional[list]:
+        """Field items for one prop, or None when the value does not fit the type."""
+        values = value if isinstance(value, list) else [value]
+        items = []
+        for one in values:
+            if one in ("", None):
+                continue
+            if fspec.type == "string":
+                items.append(item(value=str(one)))
+            elif fspec.type in ("decimal", "integer"):
+                if isinstance(one, bool) or not isinstance(one, (int, float, str)):
+                    self.w.report.lost(self.bundle, "value-unparsed", f"`{name}`: {one!r} is not a number")
+                    return None
+                items.append(item(value=one if isinstance(one, (int, float)) else str(one).strip()))
+            elif fspec.type == "boolean":
+                flag = as_bool(one)
+                items.append(item(value=flag))
+                if flag and fspec.unpublish:
+                    self.out.unpublish = True
+                    self.w.report.lost(self.bundle, "hidden-unpublished", f"`{name}` is set; the entity is written unpublished as well")
+            elif fspec.type == "date":
+                day = shift_date(one, fspec.timezone)
+                if day is None:
+                    self.w.report.lost(self.bundle, "value-unparsed", f"`{name}`: {one!r} is not an ISO date")
+                    return None
+                items.append(item(value=day))
+            elif fspec.type == "link":
+                link = link_item(one)
+                if link is None:
+                    self.w.report.lost(self.bundle, "value-unparsed", f"`{name}`: {one!r} is not a URL")
+                    return None
+                items.append(link)
+            elif fspec.type == "entity_reference":
+                ref = self.reference_item(name, one, fspec)
+                if ref is not None:
+                    items.append(ref)
+            else:  # pragma: no cover - SLOT_TYPES are filtered out by the caller
+                return None
+        return items
+
+    def reference_item(self, name: str, value, fspec: FieldSpec) -> Optional[dict]:
+        if not isinstance(value, str):
+            self.w.report.lost(self.bundle, "reference-unresolved", f"`{name}` holds {value!r}, not an alias; dropped")
+            return None
+        target = self.w.index.resolve(value) or self.w.resolve_path(value)
+        key = value.rstrip("/") or "/"
+        self.out.linked.add(key)
+        if target is None:
+            self.w.report.lost(self.bundle, "reference-unresolved", f"`{name}` points at `{value}`, which is not a bundle in this tree; dropped")
+            return None
+        kind = entity_kind(target)
+        if kind != fspec.target:
+            self.w.report.lost(self.bundle, "reference-wrong-kind", f"`{name}` points at `{value}`, a {kind}; the field takes a {fspec.target}; dropped")
+            return None
+        if target not in self.w.selected:
+            self.w.report.lost(self.bundle, "reference-not-converted", f"`{name}` points at `{value}`, a bundle outside this conversion; dropped")
+            return None
+        target_uuid = self.w.uuid_for(target)
+        self.out.depends[target_uuid] = kind
+        return item(entity=target_uuid)
+
+    def slot_item(self, child: dict, fspec: FieldSpec) -> Optional[dict]:
+        """A field item for one slot child of a matching kind; None if its
+        file is missing (already reported)."""
+        props = dict(child.get("props") or {})
+        self.consumed_ids.add(child.get("id"))
+        if fspec.type == "image":
+            ref = props.get("image")
+            if not is_asset(ref):
+                return None
+            return self.image_item(ref, props)
+        if fspec.type == "file":
+            ref = props.get("file")
+            if not is_asset(ref):
+                return None
+            record = self.file_for(ref)
+            if record is None:
+                return None
+            return item(entity=record.uuid, display=True, description=str(props.get("description") or props.get("title") or ""))
+        # text: a text or embed child becomes one formatted value
+        source_format = props.get("format")
+        if child.get("type") == "embed":
+            media = props.get("media")
+            body_html = props.get("body_html")
+            if is_asset(media):
+                record = self.file_for(media)
+                if record is None:
+                    return None
+                tag = "video" if record.mime.startswith("video/") else "audio"
+                value = f'<{tag} controls src="{record.url}"></{tag}>'
+            elif isinstance(body_html, str) and body_html.strip():
+                value = body_html.replace("\r\n", "\n").strip()
+            elif props.get("url"):
+                urls = props["url"] if isinstance(props["url"], list) else [props["url"]]
+                value = "\n".join(f'<p><a href="{html.escape(str(u))}">{html.escape(str(props.get("provider") or u))}</a></p>' for u in urls)
+                self.w.report.lost(self.bundle, "embed-link-only", f"`{props.get('provider') or props['url']}` had no markup; written as a link")
+            else:
+                return None
+            if props.get("caption"):
+                value += f"\n<p>{inline_markdown(html.escape(str(props['caption'])))}</p>"
+        else:
+            value = self.text_markup(props, child.get("slots") or {})
+            if not value:
+                return None
+        fmt = fspec.format or self.w.mapping.format_for(source_format, self.w.text_format)
+        return item(value=value, format=fmt)
+
+    def image_item(self, ref: dict, props: dict) -> Optional[dict]:
+        record = self.file_for(ref)
+        if record is None or not looks_like_image(record.name):
+            return None
+        image = {
+            "entity": record.uuid,
+            "alt": str(ref.get("alt", "")),
+            "title": str(ref.get("title", "") or ""),
+        }
+        if props.get("width") is not None:
+            image["width"] = props["width"]
+        if props.get("height") is not None:
+            image["height"] = props["height"]
+        return image
+
+    def text_markup(self, props: dict, slots: dict) -> str:
+        """`body_html`, else the Markdown body rendered; inline images in an
+        `images` slot registered and repointed."""
+        body_html = props.get("body_html")
+        body = None
+        for key in BODY_PROPS:
+            if key in props:
+                body = props[key]
+                break
+        if isinstance(body_html, str) and body_html.strip():
+            markup = body_html.replace("\r\n", "\n")
+        elif isinstance(body, str) and body.strip():
+            markup = markdown_to_html(body)
+            self.w.report.lost(self.bundle, "markdown-rendered", "no `body_html`; the Markdown `body` was rendered by the built-in minimal converter")
+        else:
+            return ""
+        for child in (slots.get("images") or []):
+            if is_asset((child.get("props") or {}).get("image")):
+                self.file_for(child["props"]["image"])
+                self.consumed_ids.add(child.get("id"))
+        return self.rewrite_sources(markup).strip()
+
     # -- components -------------------------------------------------------
 
     def run(self) -> Composed:
@@ -367,6 +653,8 @@ class _Composer:
     def component(self, component: dict, depth: int, top: bool = False) -> None:
         if component.get("id") in self.consumed_ids:
             return
+        if top and self.mapped:
+            component = self.mapped_top(component)
         ctype = str(component.get("type", ""))
         props = dict(component.get("props") or {})
         slots = component.get("slots") or {}
@@ -443,33 +731,31 @@ class _Composer:
         if markup:
             markup = self.rewrite_sources(markup)
             self.parts.append(markup)
+            if self.mapped and self.out.body_format is None:
+                self.out.body_format = self.w.mapping.format_for(props.get("format"), self.w.text_format)
         if own_image is not None and record is not None and not (markup and record.url in markup):
             self.image(own_image, props)  # a hero's image is the page's lead image
 
     def image(self, ref: dict, props: dict) -> None:
+        if self._wants_cover and self.out.cover is None:
+            cover = self.image_item(ref, props)
+            if cover is not None:
+                props.pop("width", None)
+                props.pop("height", None)
+                self.out.cover = cover
+                return
         record = self.file_for(ref)
         if record is None:
-            return
-        if self._wants_cover and self.out.cover is None and looks_like_image(record.name):
-            self.out.cover = {
-                "entity": record.uuid,
-                "alt": str(ref.get("alt", "")),
-                "title": str(ref.get("title", "") or ""),
-                "width": props.pop("width", None),
-                "height": props.pop("height", None),
-            }
-            if self.out.cover["width"] is None:
-                del self.out.cover["width"]
-            if self.out.cover["height"] is None:
-                del self.out.cover["height"]
             return
         props.pop("width", None)
         props.pop("height", None)
         self.parts.append(self.figure(record, ref))
-        if self.kind == "node" and self.w.image_field:
+        if self.kind == "node" and self.w.image_field and not self.mapped:
             self.w.report.lost(self.bundle, "image-inlined", f"`{ref['$asset']}`: the image field holds one image; this one is an `<img>` in the body")
-        elif self.kind == "taxonomy_term":
+        elif self.kind == "taxonomy_term" and not self.mapped:
             self.w.report.lost(self.bundle, "image-inlined", f"`{ref['$asset']}`: a term in the generic mapping has no image field; `<img>` in the description")
+        elif self.mapped:
+            self.w.report.lost(self.bundle, "image-inlined", f"`{ref['$asset']}`: no mapped image field for its slot; `<img>` in the body")
 
     def embed(self, props: dict) -> None:
         media = props.pop("media", None)
@@ -497,7 +783,7 @@ class _Composer:
 
 
 # --------------------------------------------------------------------------
-# 4. The destination
+# 5. The destination
 # --------------------------------------------------------------------------
 
 
@@ -541,6 +827,10 @@ class ToadshadeToDefaultContent(Destination):
         files_url: str = "/sites/default/files",
         recipe: Optional[str] = None,
         clean: bool = False,
+        mapping: Optional[Mapping] = None,
+        site_dir=None,
+        front_alias: Optional[str] = None,
+        recipe_requires=(),
     ):
         super().__init__(content_root, out_dir, only)
         self.node_type = node_type
@@ -555,9 +845,15 @@ class ToadshadeToDefaultContent(Destination):
         self.files = FileStore(files_dir, files_url)
         self.recipe = recipe
         self.clean = clean
+        self.mapping = mapping if mapping is not None else Mapping()
+        self.site_dir = Path(site_dir) if site_dir else None
+        self.front_alias = front_alias
+        self.recipe_requires = list(recipe_requires or ())
+        self.front_page: Optional[str] = None   # the alias page.front should point at
         self.entities: dict = {}   # uuid → (entity_type, data)
         self.selected: list = []
         self.user_uuids: dict = {}  # alias → uuid, for `uid` references
+        self.by_path: dict = {}     # meta.path → bundle, a second way to resolve references
 
     # -- identity ---------------------------------------------------------
 
@@ -566,6 +862,18 @@ class ToadshadeToDefaultContent(Destination):
         alias = bundle.data.get("alias") or f"/{bundle.slug}"
         return str(uuid.uuid5(NAMESPACE, f"{kind}:{alias}"))
 
+    def bundle_spec_for(self, bundle: Bundle) -> Optional[BundleSpec]:
+        components = bundle.data.get("components") or []
+        ctype = str(components[0].get("type", "")) if components else ""
+        return self.mapping.bundle_spec(ctype, source_bundle(bundle))
+
+    def resolve_path(self, value) -> Optional[Bundle]:
+        """A bundle by its source path (`/taxonomy/term/22`), for references an
+        exporter could not turn into an alias."""
+        if isinstance(value, str):
+            return self.by_path.get(value.rstrip("/"))
+        return None
+
     # -- the pipeline -----------------------------------------------------
 
     def run(self):
@@ -573,6 +881,11 @@ class ToadshadeToDefaultContent(Destination):
         return report
 
     def convert(self, bundle: Bundle) -> None:
+        if not self.by_path and self.index is not None:
+            for other in self.index.bundles:
+                path = (other.data.get("meta") or {}).get("path")
+                if isinstance(path, str) and path:
+                    self.by_path.setdefault(path.rstrip("/"), other)
         kind = entity_kind(bundle)
         if kind == "user":
             if self.users == "skip":
@@ -594,6 +907,8 @@ class ToadshadeToDefaultContent(Destination):
             shutil.rmtree(self.out_dir)
         content = self.out_dir / "content"
         content.mkdir(parents=True, exist_ok=True)
+        if self.mapping.menus:
+            self.menu_links()
         for record in self.files.records():
             self.entities[record.uuid] = ("file", self.file_entity(record))
         for entity_uuid, (entity_type, data) in self.entities.items():
@@ -603,20 +918,32 @@ class ToadshadeToDefaultContent(Destination):
         for record in self.files.records():
             (content / "file" / record.name).write_bytes(record.data)
         if self.recipe:
-            (self.out_dir / "recipe.yml").write_text(dump_yaml({
+            recipe = {
                 "name": self.recipe,
                 "description": f"Content converted from a Toadshade tree by {GENERATOR}.",
                 "type": "Content",
-            }), encoding="utf-8")
+            }
+            if self.recipe_requires:
+                recipe["recipes"] = list(self.recipe_requires)
+            if self.front_page:
+                recipe["config"] = {"actions": {"system.site": {"simpleConfigUpdate": {"page.front": self.front_page}}}}
+            (self.out_dir / "recipe.yml").write_text(dump_yaml(recipe), encoding="utf-8")
         counts = {}
         for entity_type, _data in self.entities.values():
             counts[entity_type] = counts.get(entity_type, 0) + 1
-        self.report.notes.append(
+        note = (
             "Written by " + GENERATOR + ": " + ", ".join(f"{n} {t}" for t, n in sorted(counts.items()))
             + f". Mapping: nodes → `{self.node_type}`, terms → `{self.vocabulary}`, "
             + f"text format `{self.text_format}`, image field `{self.image_field or 'none'}`, "
             + f"term field `{self.tags_field or 'none'}`, users `{self.users}`."
         )
+        if not self.mapping.is_empty():
+            where = f" from `{self.mapping.source}`" if self.mapping.source else ""
+            note += (
+                f" Mapping file{where}: {len(self.mapping.bundles)} bundle spec(s), "
+                f"{len(self.mapping.fields)} field spec(s); unmapped bundles and props take the generic path above."
+            )
+        self.report.notes.append(note)
 
     # -- entities ---------------------------------------------------------
 
@@ -637,6 +964,10 @@ class ToadshadeToDefaultContent(Destination):
         alias = bundle.data.get("alias")
         if not alias or alias == "/":
             if alias == "/":
+                if self.front_alias:
+                    self.front_page = self.front_alias
+                    self.report.lost(bundle, "alias-front", f"alias `/` is written as `{self.front_alias}`; the recipe sets `system.site: page.front` to it")
+                    return [item(alias=self.front_alias, langcode=self.langcode)]
                 self.report.lost(bundle, "alias-dropped", "alias `/` is the front page, which is site configuration (`system.site: page.front`), not a path alias")
             return None
         return [item(alias=alias, langcode=self.langcode)]
@@ -647,6 +978,8 @@ class ToadshadeToDefaultContent(Destination):
         if isinstance(owner_alias, str) and owner_alias in self.user_uuids:
             depends[self.user_uuids[owner_alias]] = "user"
             return item(entity=self.user_uuids[owner_alias])
+        if isinstance(owner_alias, str) and owner_alias in self.mapping.users:
+            return item(target_id=int(self.mapping.users[owner_alias]))
         if owner_alias not in (None, "", 1, "1"):
             self.report.lost(bundle, "author-dropped", f"author `{owner_alias}` is not a converted user; owned by user 1 instead")
         return item(target_id=1)
@@ -654,9 +987,11 @@ class ToadshadeToDefaultContent(Destination):
     def node(self, bundle: Bundle, composed: Composed) -> None:
         meta = bundle.data.get("meta") or {}
         depends = dict(composed.depends)
+        spec = composed.spec
+        node_type = spec.type if spec is not None and spec.type else self.node_type
         default = {
             "revision_uid": [item(target_id=1)],
-            "status": [item(value=bool(int(meta.get("status", 1) or 0)))],
+            "status": [item(value=bool(int(meta.get("status", 1) or 0)) and not composed.unpublish)],
             "uid": [self.owner(bundle, depends)],
             "title": [item(value=str(bundle.data.get("title", bundle.slug)))],
         }
@@ -668,47 +1003,69 @@ class ToadshadeToDefaultContent(Destination):
         path = self.path_item(bundle)
         if path:
             default["path"] = path
-        default["body"] = [item(value=composed.html, format=self.text_format, summary="")]
-        if composed.cover and self.image_field:
+        mapped = spec is not None and not spec.collapse
+        if composed.html or not mapped:
+            default["body"] = [item(value=composed.html, format=composed.body_format or self.text_format, summary="")]
+        if composed.cover and self.image_field and not mapped:
             default[self.image_field] = [composed.cover]
-        if composed.term_refs and self.tags_field:
+        if composed.term_refs and self.tags_field and not mapped:
             default[self.tags_field] = [item(entity=u) for u in composed.term_refs]
+        default.update(composed.fields)
         source = source_bundle(bundle)
-        if source and source != self.node_type:
-            self.report.lost(bundle, "bundle-collapsed", f"`{entity_kind(bundle)}-{source}` becomes a node of type `{self.node_type}`")
+        if spec is not None and spec.collapse:
+            self.report.lost(bundle, "bundle-collapsed", f"`{entity_kind(bundle)}-{source}` becomes a node of type `{node_type}` by the mapping, fields in the body")
+        elif source and source != node_type:
+            self.report.lost(bundle, "bundle-collapsed", f"`{entity_kind(bundle)}-{source}` becomes a node of type `{node_type}`")
         entity_uuid = self.uuid_for(bundle)
-        self.entities[entity_uuid] = ("node", {"_meta": self.meta(bundle, "node", self.node_type, depends), "default": default})
-        self.report.record(bundle, f"node `{self.node_type}` `{entity_uuid}`" + (f", {len(composed.files)} file(s)" if composed.files else ""))
+        self.entities[entity_uuid] = ("node", {"_meta": self.meta(bundle, "node", node_type, depends), "default": default})
+        what = f"node `{node_type}` `{entity_uuid}`"
+        if mapped and composed.fields:
+            what += f", {len(composed.fields)} typed field(s)"
+        if composed.files:
+            what += f", {len(composed.files)} file(s)"
+        self.report.record(bundle, what)
 
     def term(self, bundle: Bundle, composed: Composed) -> None:
         meta = bundle.data.get("meta") or {}
         depends = dict(composed.depends)
+        spec = composed.spec
+        vocabulary = spec.vocabulary if spec is not None and spec.vocabulary else self.vocabulary
         default = {
-            "status": [item(value=bool(int(meta.get("status", 1) or 0)))],
+            "status": [item(value=bool(int(meta.get("status", 1) or 0)) and not composed.unpublish)],
             "name": [item(value=str(bundle.data.get("title", bundle.slug)))],
         }
         if composed.html:
-            default["description"] = [item(value=composed.html, format=self.text_format)]
+            default["description"] = [item(value=composed.html, format=composed.body_format or self.text_format)]
         default["weight"] = [item(value=int(meta.get("weight", 0) or 0))]
         default["parent"] = [item(target_id=0)]
         path = self.path_item(bundle)
         if path:
             default["path"] = path
+        default.update(composed.fields)
         source = source_bundle(bundle)
-        if source and source != self.vocabulary:
-            self.report.lost(bundle, "bundle-collapsed", f"`taxonomy_term-{source}` becomes a term in `{self.vocabulary}`")
+        if source and source != vocabulary:
+            self.report.lost(bundle, "bundle-collapsed", f"`taxonomy_term-{source}` becomes a term in `{vocabulary}`")
         if composed.term_refs:
             # A term cannot carry references in the generic mapping; they
             # were rendered as links and reported by the composer already.
             pass
         entity_uuid = self.uuid_for(bundle)
-        self.entities[entity_uuid] = ("taxonomy_term", {"_meta": self.meta(bundle, "taxonomy_term", self.vocabulary, depends), "default": default})
-        self.report.record(bundle, f"taxonomy_term `{self.vocabulary}` `{entity_uuid}`" + (f", {len(composed.files)} file(s)" if composed.files else ""))
+        self.entities[entity_uuid] = ("taxonomy_term", {"_meta": self.meta(bundle, "taxonomy_term", vocabulary, depends), "default": default})
+        what = f"taxonomy_term `{vocabulary}` `{entity_uuid}`"
+        if spec is not None and composed.fields:
+            what += f", {len(composed.fields)} typed field(s)"
+        if composed.files:
+            what += f", {len(composed.files)} file(s)"
+        self.report.record(bundle, what)
 
     def user(self, bundle: Bundle) -> None:
         meta = bundle.data.get("meta") or {}
         props = (bundle.data.get("components") or [{}])[0].get("props") or {}
+        alias = str(bundle.data.get("alias"))
         name = str(props.get("name") or props.get("title") or bundle.data.get("title") or bundle.slug)
+        if alias in self.mapping.users:
+            self.report.lost(bundle, "user-existing", f"`{alias}` is user {self.mapping.users[alias]} on the destination already; not written, content stays owned by that account")
+            return
         default = {
             "name": [item(value=name)],
             "status": [item(value=bool(int(meta.get("status", 1) or 0)))],
@@ -718,13 +1075,19 @@ class ToadshadeToDefaultContent(Destination):
             default["created"] = [item(value=created)]
         if meta.get("timezone"):
             default["timezone"] = [item(value=str(meta["timezone"]))]
-        if props.get("roles"):
-            self.report.lost(bundle, "roles-dropped", f"roles {props['roles']} are not written; the destination's role ids are unknown")
+        roles = props.get("roles") or []
+        if roles:
+            mapped = [self.mapping.roles[r] for r in roles if r in self.mapping.roles]
+            unmapped = [r for r in roles if r not in self.mapping.roles]
+            if mapped:
+                default["roles"] = [item(target_id=r) for r in mapped]
+            if unmapped:
+                self.report.lost(bundle, "roles-dropped", f"roles {unmapped} are not written; the destination's role ids are unknown")
         self.report.lost(bundle, "credentials-absent", "no password or email is written; the account cannot log in until an administrator sets one")
         entity_uuid = self.uuid_for(bundle)
-        self.user_uuids[str(bundle.data.get("alias"))] = entity_uuid
+        self.user_uuids[alias] = entity_uuid
         self.entities[entity_uuid] = ("user", {"_meta": self.meta(bundle, "user", None, {}), "default": default})
-        self.report.record(bundle, f"user `{entity_uuid}` (name only)")
+        self.report.record(bundle, f"user `{entity_uuid}` (name only)" + (f", roles {default['roles']}" if "roles" in default else ""))
 
     def file_entity(self, record: FileRecord) -> dict:
         return {
@@ -743,6 +1106,69 @@ class ToadshadeToDefaultContent(Destination):
                 "status": [item(value=True)],
             },
         }
+
+    # -- menus ------------------------------------------------------------
+
+    def menu_links(self) -> None:
+        """`_site/menus.json` → one `menu_link_content` entity per link in the
+        menus the mapping names. Identity is `uuid5(menu_link_content:<menu>:<path>)`."""
+        if self.site_dir is None:
+            self.report.lost(None, "menus-skipped", "the mapping names menus but no --site-dir was given; no menu links written")
+            return
+        menus_file = self.site_dir / "menus.json"
+        if not menus_file.is_file():
+            self.report.lost(None, "menus-skipped", f"`{menus_file}` not found; no menu links written")
+            return
+        data = json.loads(menus_file.read_text(encoding="utf-8"))
+        written = 0
+        for menu in data.get("menus") or []:
+            source_name = str(menu.get("name", ""))
+            if source_name not in self.mapping.menus:
+                continue
+            menu_name = str(self.mapping.menus[source_name])
+            for link in menu.get("links") or []:
+                written += self.menu_link(link, source_name, menu_name, parent_uuid=None)
+        self.report.notes.append(f"Menu links: {written} written from `{menus_file.name}` into {sorted(set(self.mapping.menus.values()))}.")
+
+    def menu_link(self, link: dict, source_name: str, menu_name: str, parent_uuid: Optional[str]) -> int:
+        path = str(link.get("path", ""))
+        target = link.get("target") or {}
+        depends: dict = {}
+        if path == "<front>":
+            uri = "internal:/"
+        elif target.get("external") or is_url(path):
+            uri = path
+        else:
+            alias = target.get("alias")
+            uri = "internal:" + (alias if isinstance(alias, str) and alias.startswith("/") else "/" + path.lstrip("/"))
+            bundle = self.index.by_alias.get(alias) if isinstance(alias, str) else None
+            if bundle is not None and bundle in self.selected and entity_kind(bundle) != "user":
+                depends[self.uuid_for(bundle)] = entity_kind(bundle)
+        link_uuid = str(uuid.uuid5(NAMESPACE, f"menu_link_content:{source_name}:{path}"))
+        if link_uuid in self.entities:
+            link_uuid = str(uuid.uuid5(NAMESPACE, f"menu_link_content:{source_name}:{path}:{link.get('mlid')}"))
+        default = {
+            "enabled": [item(value=not bool(link.get("hidden", False)))],
+            "title": [item(value=str(link.get("title", path)))],
+            "menu_name": [item(value=menu_name)],
+            "link": [item(uri=uri, title="", options={})],
+            "external": [item(value=bool(target.get("external") or is_url(path)))],
+            "rediscover": [item(value=False)],
+            "weight": [item(value=int(link.get("weight", 0) or 0))],
+            "expanded": [item(value=bool(link.get("expanded", False)))],
+        }
+        if parent_uuid:
+            default["parent"] = [item(value=f"menu_link_content:{parent_uuid}")]
+            depends[parent_uuid] = "menu_link_content"
+        meta = {"version": "1.0", "entity_type": "menu_link_content", "uuid": link_uuid, "bundle": "menu_link_content", "default_langcode": self.langcode}
+        if depends:
+            meta["depends"] = dict(sorted(depends.items()))
+        self.entities[link_uuid] = ("menu_link_content", {"_meta": meta, "default": default})
+        self.report.written[f"(menu {source_name})"].append(f"menu_link_content `{link_uuid}` `{default['title'][0]['value']}` → `{uri}`" + (" (disabled)" if link.get("hidden") else ""))
+        count = 1
+        for child in link.get("children") or []:
+            count += self.menu_link(child, source_name, menu_name, parent_uuid=link_uuid)
+        return count
 
     # -- bookkeeping for the report ----------------------------------------
 
@@ -780,7 +1206,7 @@ class ToadshadeToDefaultContent(Destination):
 
 
 # --------------------------------------------------------------------------
-# 5. YAML out
+# 6. YAML out
 # --------------------------------------------------------------------------
 
 
@@ -801,7 +1227,7 @@ def dump_yaml(data: dict) -> str:
 
 
 # --------------------------------------------------------------------------
-# 6. Command line
+# 7. Command line
 # --------------------------------------------------------------------------
 
 
@@ -830,6 +1256,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--report", default=None, metavar="FILE", help="write the mapping report as Markdown to FILE")
     parser.add_argument("--clean", action="store_true", help="delete OUT_DIR first")
     parser.add_argument("-q", "--quiet", action="store_true", help="print only the one-line summary")
+    mapped = parser.add_argument_group("mapped destination", "for a Drupal site whose content model was built to match the source")
+    mapped.add_argument("--mapping", default=None, metavar="FILE", help="JSON mapping file: bundle types, field types, formats, users, roles, menus (see destinations/mapping.py)")
+    mapped.add_argument("--site-dir", default=None, metavar="DIR", help="the export's _site/ folder; menus.json there becomes menu_link_content entities for the menus the mapping names")
+    mapped.add_argument("--front-alias", default=None, metavar="ALIAS", help="path alias for the bundle whose alias is `/`; recipe.yml then sets system.site page.front to it")
+    mapped.add_argument("--recipe-requires", action="append", default=[], metavar="NAME", help="a recipe this one depends on (repeatable); written to recipe.yml")
     return parser
 
 
@@ -837,6 +1268,11 @@ def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     root = Path(args.content_root)
     recipe = None if args.no_recipe else (args.recipe or f"{slugify(root.resolve().parent.name or root.name, 'toadshade')}-content")
+    try:
+        mapping = Mapping.load(args.mapping) if args.mapping else None
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        print(f"--mapping: {exc}", file=sys.stderr)
+        return 2
     tool = ToadshadeToDefaultContent(
         root, args.out_dir, only=args.only,
         node_type=args.node_type, vocabulary=args.vocabulary,
@@ -844,6 +1280,7 @@ def main(argv=None) -> int:
         tags_field=None if args.no_tags_field else args.tags_field,
         text_format=args.text_format, langcode=args.langcode, users=args.users,
         files_dir=args.files_dir, files_url=args.files_url, recipe=recipe, clean=args.clean,
+        mapping=mapping, site_dir=args.site_dir, front_alias=args.front_alias, recipe_requires=args.recipe_requires,
     )
     try:
         report = tool.run()

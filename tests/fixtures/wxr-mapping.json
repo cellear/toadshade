@@ -1,0 +1,37 @@
+{
+  "_note": "Mapping for tests/fixtures/default-content-tree as a WordPress site: gig terms become `gig` posts, person terms a `person` taxonomy, posts stay posts, the splash layout is the front page. See src/toadshade/destinations/wxr.py.",
+  "bundles": {
+    "taxonomy_term-gig": {"post_type": "gig"},
+    "node-gig": {"post_type": "gig", "merge_into": "taxonomy_term-gig"},
+    "taxonomy_term-person": {"taxonomy": "person"},
+    "node-post": {"post_type": "post"},
+    "layout-splash": {
+      "post_type": "page",
+      "slots": {"top": "field_hero", "content": "body"},
+      "drop": ["menu", "view"],
+      "ignore": ["slogan"]
+    }
+  },
+  "fields": {
+    "field_venue": {"type": "meta", "key": "venue"},
+    "field_date": {"type": "date", "key": "gig_date", "post_date": true},
+    "field_hide": {"type": "meta", "key": "hidden", "boolean": true},
+    "field_people": {"type": "taxonomy", "taxonomy": "person"},
+    "field_gig": {"type": "post_ref", "key": "gig_id"},
+    "field_recording": {"type": "link", "key": "recording_url", "label_key": "recording_label"},
+    "field_url": {"type": "link", "key": "external_url"},
+    "field_image": {"type": "featured_image"},
+    "field_hero": {"type": "featured_image"},
+    "field_photo": {"type": "gallery"},
+    "field_notes": {"type": "audio", "key": "notes_id"},
+    "field_audio": {"type": "audio", "key": "mp3_id"},
+    "field_iframe": {"type": "html", "key": "player_html"},
+    "body": {"type": "content"},
+    "description": {"type": "content"}
+  },
+  "users": {"/accounts/ann": "ann"},
+  "menus": {"main-menu": "main", "menu-footer-menu": "footer"},
+  "permalinks": {"gig": "/gig/%s/", "post": "/%s/", "page": "/%s/"},
+  "term_permalinks": {"person": "/people/%s/"},
+  "timezone": "America/Los_Angeles"
+}
