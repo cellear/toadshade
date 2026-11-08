@@ -349,7 +349,7 @@ A comment belongs to the page it is on, so it lives in that page's bundle
 - Markdown layer: a `## Comments` section after the components, one heading
   per comment numbered by thread position (`### C1.`, `#### C1.1.` for a
   reply — the C keeps it distinct from component numbers) with author, date
-  and the body as Markdown. Its meta line is `*comment: \`1\` · by … *`, not
+  and the body as Markdown. Its meta line is `*comment: `1` · by … *`, not
   `id:`, so `toadshade validate`'s Markdown join is not confused.
 - HTML preview: a threaded discussion section after the components, bodies
   sanitized like any `body_html`, unpublished comments badged.
