@@ -52,6 +52,9 @@ CREATE TABLE users_roles (uid INTEGER, role TEXT);
 CREATE TABLE file_managed (fid INTEGER, uid INTEGER, filename TEXT, uri TEXT,
   filemime TEXT, filesize INTEGER, status INTEGER, timestamp INTEGER, type TEXT);
 CREATE TABLE url_alias (pid INTEGER, source TEXT, alias TEXT, langcode TEXT, auto INTEGER);
+CREATE TABLE comment (cid INTEGER, pid INTEGER, nid INTEGER, uid INTEGER, subject TEXT,
+  hostname TEXT, created INTEGER, changed INTEGER, status INTEGER, thread TEXT, name TEXT,
+  mail TEXT, homepage TEXT, langcode TEXT);
 """
 
 #: Field columns per field type, from each module's hook_field_schema().
@@ -94,6 +97,7 @@ FIELDS = [
     # Backdrop sites do it; and a short text with no text format.
     ("field_embed", "text_long", -1, {}),
     ("field_venue", "text", 1, {"max_length": "90"}),
+    ("comment_body", "text_long", 1, {}),
 ]
 #: (entity type, bundle, [(field, label, widget weight)]). Weights are
 #: deliberately not in name order.
@@ -108,6 +112,7 @@ INSTANCES = [
         ("field_venue", "Venue", 12),
     ]),
     ("user", "user", [("field_bio", "Biography", 0)]),
+    ("comment", "comment_node_post", [("comment_body", "Comment", 0)]),
 ]
 
 
@@ -262,6 +267,21 @@ def content(db):
             value.pop("summary")
         field(db, "body", "node", bundle, nid, [value], revision_id=vid)
         field(db, "body", "node", bundle, nid, [value], revision_id=vid, table="field_revision")
+
+    # Comments on node 4: a thread with one reply, and one held for approval.
+    for cid, pid, thread, status, uid, name, mail, hostname, subject, body in [
+        (1, 0, "01/", 1, 2, "ranger-jo", None, "192.0.2.10", "Lovely report",
+         "<p>Saw <em>trilliums</em> on the ridge trail.</p>"),
+        (2, 1, "01.00/", 1, 0, "Visitor", "visitor@example.net", "203.0.113.5", "Re: Lovely report",
+         "<p>Which trail exactly?</p>"),
+        (3, 0, "02/", 0, 0, "Spam Bot", "bot@example.invalid", "198.51.100.7", "Cheap boots",
+         "<p>Buy boots.</p>"),
+    ]:
+        insert(db, "comment", cid=cid, pid=pid, nid=4, uid=uid, subject=subject, hostname=hostname,
+               created=T0 + 100 + cid, changed=T0 + 100 + cid, status=status, thread=thread,
+               name=name, mail=mail, homepage=None, langcode="und")
+        field(db, "comment_body", "comment", "comment_node_post", cid,
+              [{"value": body, "format": "filtered_html"}])
 
     # Node 4 has an older revision (vid 4), which must not be exported.
     insert(db, "node_revision", nid=4, vid=4, uid=2, title="Spring Bloom (early draft)", log="",
