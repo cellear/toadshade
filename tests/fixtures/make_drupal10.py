@@ -86,6 +86,11 @@ CREATE TABLE file_managed (fid INTEGER, uuid TEXT, langcode TEXT, uid INTEGER,
   created INTEGER, changed INTEGER);
 CREATE TABLE path_alias (id INTEGER, revision_id INTEGER, uuid TEXT, langcode TEXT,
   path TEXT, alias TEXT, status INTEGER);
+CREATE TABLE comment (cid INTEGER, comment_type TEXT, uuid TEXT, langcode TEXT);
+CREATE TABLE comment_field_data (cid INTEGER, comment_type TEXT, langcode TEXT,
+  status INTEGER, uid INTEGER, pid INTEGER, entity_id INTEGER, subject TEXT, name TEXT,
+  mail TEXT, homepage TEXT, hostname TEXT, created INTEGER, changed INTEGER, thread TEXT,
+  entity_type TEXT, field_name TEXT, default_langcode INTEGER);
 """
 
 COLUMNS = {
@@ -119,6 +124,7 @@ STORAGES = [
     ("media", "field_media_image", "image", 1, None),
     ("media", "field_media_oembed_video", "string", 1, None),
     ("user", "user_picture", "image", 1, None),
+    ("comment", "comment_body", "text_long", 1, None),
 ]
 
 # (entity type, bundle, [(field, label)]) — list order is form-display order.
@@ -137,6 +143,7 @@ INSTANCES = [
     ("media", "image", [("field_media_image", "Image")]),
     ("media", "remote_video", [("field_media_oembed_video", "Video URL")]),
     ("user", "user", [("user_picture", "Picture")]),
+    ("comment", "comment", [("comment_body", "Comment")]),
 ]
 #: On the article bundle but hidden from its form display — sorts last.
 HIDDEN = {("node", "article"): [("field_featured", "Featured")]}
@@ -176,6 +183,10 @@ def build(db):
             "targetEntityType": entity_type, "bundle": bundle, "mode": "default",
             "content": content, "hidden": {n: True for n, _ in HIDDEN.get((entity_type, bundle), [])},
         })
+    config(db, "comment.type.comment", {
+        "status": True, "id": "comment", "label": "Default comments",
+        "target_entity_type_id": "node", "description": "Allows commenting on content",
+    })
     config(db, "system.site", {"name": "Toadshade Woods", "mail": "woods@example.com",
                                "page": {"403": "", "404": "", "front": "/node/1"}})
     # Text formats, as the standard profile ships them: plain_text turns text
@@ -334,6 +345,29 @@ def content(db, types):
                 "format": "plain_text" if nid == 7 else "basic_html"}])
     # Comments are open on the article; that is a setting, not content.
     field(db, types, "node", "article", "comment", 4, [{"status": 2}])
+
+    # The comments themselves: two top-level threads and a reply, plus one
+    # held for approval. `thread` is Drupal's vancode string, `pid` the
+    # parent. Anonymous commenters leave a name, mail and hostname.
+    comments = [
+        # cid, pid, thread, status, uid, name, mail, hostname, subject, body, format
+        (1, None, "01/", 1, 2, "ranger-jo", None, "192.0.2.10", "Lovely report",
+         "<p>Saw <em>trilliums</em> on the ridge trail.</p>", "basic_html"),
+        (2, 1, "01.00/", 1, 0, "Visitor", "visitor@example.net", "203.0.113.5", "Re: Lovely report",
+         "<p>Which trail exactly?</p><script>alert('no')</script>", "basic_html"),
+        (3, None, "02/", 1, 1, "site-admin", None, "192.0.2.1", "Thanks all",
+         "Thanks all.\r\n\r\nMore next week: https://woods.example.com/news", "plain_text"),
+        (4, None, "03/", 0, 0, "Spam Bot", "bot@example.invalid", "198.51.100.7", "Cheap boots",
+         "<p>Buy boots.</p>", "basic_html"),
+    ]
+    for cid, pid, thread, status, uid, name, mail, hostname, subject, body, fmt in comments:
+        insert(db, "comment", cid=cid, comment_type="comment", uuid=f"comment-{cid}", langcode="en")
+        insert(db, "comment_field_data", cid=cid, comment_type="comment", langcode="en",
+               status=status, uid=uid, pid=pid, entity_id=4, subject=subject, name=name,
+               mail=mail, homepage="https://visitor.example.net" if cid == 2 else None,
+               hostname=hostname, created=T0 + 100 + cid, changed=T0 + 100 + cid, thread=thread,
+               entity_type="node", field_name="comment", default_langcode=1)
+        field(db, types, "comment", "comment", "comment_body", cid, [{"value": body, "format": fmt}])
 
     # Node 4 has a Spanish translation, which the exporter must ignore.
     insert(db, "node_field_data", nid=4, vid=14, type="article", langcode="es", status=1, uid=2,

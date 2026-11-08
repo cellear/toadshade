@@ -410,6 +410,15 @@ ENTITY_TYPES = {
         "base": "paragraphs_item", "data": "paragraphs_item_field_data", "id": "id",
         "revision": "revision_id", "bundle": "type", "label": None, "path": None,
     },
+    # Comments are never pages of their own (`path` is None): they are read
+    # per host entity by `comments_for()` and written into the host's bundle
+    # under `attached`. `pid` is the parent comment, `thread` Drupal's
+    # vancode string that orders a whole thread.
+    "comment": {
+        "base": "comment", "data": "comment_field_data", "id": "cid", "revision": None,
+        "bundle": "comment_type", "label": "subject", "path": None,
+        "references": {"uid": "user"},
+    },
 }
 
 #: Referenced entities of these types are embedded in the referencing record.
@@ -496,6 +505,7 @@ class DrupalDatabase:
         self._references: dict = {}
         self._files: dict = {}
         self._aliases: dict | None = None
+        self._comments: dict | None = None
 
     # -- plumbing ---------------------------------------------------------
 
@@ -685,6 +695,26 @@ class DrupalDatabase:
     def load_entity(self, entity_type: str, entity_id, depth: int = 0):
         rows = self._select(entity_type, f"AND d.{self.descriptors[entity_type]['id']} = %s", (entity_id,))
         return self.record(entity_type, rows[0], depth) if rows else None
+
+    # -- attached entities ------------------------------------------------
+
+    def comments_for(self, entity_type: str, entity_id) -> list:
+        """Every comment on one entity, published or not, as records in
+        thread order. Each carries its `field_name`, so a host with two
+        comment fields can tell them apart. Empty when the site has no
+        Comment module."""
+        if "comment" not in self.descriptors:
+            return []
+        if self._comments is None:
+            self._comments = {}
+            for row in self._select("comment"):
+                key = (row.get("entity_type"), row.get("entity_id"))
+                self._comments.setdefault(key, []).append(row)
+        rows = self._comments.get((entity_type, entity_id), [])
+        # Drupal orders a thread by the vancode minus its trailing slash, so
+        # that "01/" sorts before its reply "01.00/".
+        rows = sorted(rows, key=lambda r: (r.get("thread") or "").rstrip("/"))
+        return [self.record("comment", row) for row in rows]
 
     def record(self, entity_type: str, row: dict, depth: int = 0) -> dict:
         desc = self.descriptors[entity_type]
@@ -1054,6 +1084,96 @@ class _BundleBuilder:
         })
         return asset
 
+    # -- attached entities ------------------------------------------------
+
+    #: Comment base columns that are the record's own keys, or Drupal's
+    #: bookkeeping, rather than content to list under `fields`.
+    COMMENT_COLUMNS = {
+        "cid", "comment_type", "langcode", "status", "uid", "pid", "entity_id",
+        "entity_type", "field_name", "subject", "name", "mail", "homepage",
+        "hostname", "created", "changed", "thread", "default_langcode", "uuid",
+    }
+
+    def attached_comments(self, records: list) -> list:
+        """Comment records into the `attached.comment` shape: one flat list in
+        thread order, threading in named fields (`parent`, `order`), never in
+        the array position alone."""
+        comments = [self.attached_comment(record) for record in records]
+        # `order` is 1-based among siblings (same parent) in thread order.
+        counters: dict = {}
+        for comment in comments:
+            key = (comment["field_name"], comment["parent"])
+            counters[key] = counters.get(key, 0) + 1
+            comment["order"] = counters[key]
+        return comments
+
+    def attached_comment(self, record: dict) -> dict:
+        base = record["base"]
+        account = record["base_references"].get("uid")
+        author = {"name": base.get("name") or (account or {}).get("label")}
+        if account:
+            author["uid"] = page_url(account)
+        # Kept on purpose: an anonymous commenter's mail and hostname are the
+        # only identity the site has for them. Filtering is a separate step.
+        for column in ("mail", "homepage", "hostname"):
+            if base.get(column):
+                author[column] = base[column]
+        comment = {
+            "id": record["id"],
+            "uuid": record.get("uuid"),
+            "bundle": record["bundle"],
+            "subject": record.get("label"),
+            "author": author,
+            "created": _iso(base.get("created")),
+            "changed": _iso(base.get("changed")),
+            "status": base.get("status"),
+            "langcode": record.get("langcode"),
+            "thread": base.get("thread"),
+            "parent": base.get("pid") or None,
+            "order": None,
+            "field_name": base.get("field_name"),
+            "fields": self.attached_fields(record),
+        }
+        return {k: v for k, v in comment.items() if v is not None or k in ("parent", "order")}
+
+    def attached_fields(self, record: dict) -> dict:
+        """The comment's fields in the shape the node builder gives props,
+        with text fields flattened to `{value, format, body_html}` (Markdown,
+        format name, the HTML as the site shows it), and files as asset
+        references, so a comment's inline image lands in `assets/` too."""
+        fields: dict = {}
+        for column, value in record["base"].items():
+            if column not in self.COMMENT_COLUMNS and value is not None:
+                fields[column] = value
+        props: dict = {}
+        slots: dict = {}
+        for field in record["fields"]:
+            self.field(field, props, slots)
+        fields.update(props)
+        single = {f["name"]: f["cardinality"] == 1 for f in record["fields"]}
+        for name, children in slots.items():
+            flat = [self.flatten(child) for child in children]
+            fields[name] = flat[0] if single.get(name) and len(flat) == 1 else flat
+        return fields
+
+    @staticmethod
+    def flatten(component: dict) -> dict:
+        """A child component as a plain value: a `text` becomes its body
+        triple, an `image`/`file` its props, anything else the component
+        minus its id."""
+        props = dict(component.get("props") or {})
+        slots = component.get("slots") or {}
+        if component.get("type") == "text":
+            value = {"value": props.pop("body", ""), "format": props.pop("format", None),
+                     "body_html": props.pop("body_html", "")}
+            value.update(props)
+            if slots.get("images"):
+                value["images"] = [c["props"].get("image") for c in slots["images"]]
+            return value
+        if component.get("type") in FILE_TYPES:
+            return props
+        return {k: v for k, v in component.items() if k != "id"}
+
     # -- assets -----------------------------------------------------------
 
     def asset(self, path) -> str | None:
@@ -1098,7 +1218,7 @@ def drupal_markdown(draft: BundleDraft) -> str:
 
     return markdown_for(BundleDraft(
         slug=draft.slug, title=draft.title, alias=draft.alias,
-        components=for_reviewers(draft.components),
+        components=for_reviewers(draft.components), attached=draft.attached,
     ))
 
 
@@ -1122,9 +1242,14 @@ class DrupalToToadshade(Exporter):
         self, source, content_root, files_dir=None, private_dir=None,
         files_url=DEFAULT_FILES_URL, entity_types=DEFAULT_ENTITY_TYPES,
         bundles=None, stop_after=None, prefix="", sections=None,
-        include_secrets=False, active_users_only=False,
+        include_secrets=False, active_users_only=False, attached=True,
     ):
         super().__init__(source, content_root)
+        #: Read each page's comments into its bundle's `attached`. On by
+        #: default; `--no-attached` skips them.
+        self.attached = attached
+        #: How many attached comments the run wrote, for the summary line.
+        self.attached_count = 0
         #: Keep `pass`, `mail` and `init` in user bundles' meta. Off by default:
         #: a password hash and an email address are not page content, and a
         #: bundle tree tends to get copied around.
@@ -1159,6 +1284,10 @@ class DrupalToToadshade(Exporter):
                 if self.stop_after and count >= self.stop_after:
                     return
                 count += 1
+                if self.attached:
+                    comments = self.db.comments_for(entity_type, record["id"])
+                    if comments:
+                        record["attached"] = {"comment": comments}
                 yield record
 
     # -- write ------------------------------------------------------------
@@ -1193,6 +1322,12 @@ class DrupalToToadshade(Exporter):
             meta.setdefault(key, value)
         meta = {k: v for k, v in meta.items() if v is not None}
 
+        attached = {}
+        for entity_type, records in (record.get("attached") or {}).items():
+            if entity_type == "comment" and records:
+                attached["comment"] = builder.attached_comments(records)
+                self.attached_count += len(records)
+
         title = record.get("label") or f"{record['bundle']} {record['id']}"
         draft = BundleDraft(
             slug=slug,
@@ -1202,6 +1337,7 @@ class DrupalToToadshade(Exporter):
             assets=builder.assets,
             meta=meta,
             directory=directory,
+            attached=attached,
         )
         draft.markdown = drupal_markdown(draft)
         return draft
@@ -1295,6 +1431,8 @@ def main(argv=None) -> int:
                         help="keep users' password hashes and email addresses in bundle meta")
     parser.add_argument("--active-users-only", action="store_true",
                         help="skip blocked user accounts")
+    parser.add_argument("--no-attached", action="store_true",
+                        help="do not write each page's comments into its bundle's `attached`")
     args = parser.parse_args(argv)
 
     entity_types = [t.strip() for t in args.entity_types.split(",") if t.strip()]
@@ -1317,6 +1455,7 @@ def main(argv=None) -> int:
         ),
         include_secrets=args.include_account_secrets,
         active_users_only=args.active_users_only,
+        attached=not args.no_attached,
     )
 
     count = 0
@@ -1324,7 +1463,8 @@ def main(argv=None) -> int:
         print(path)
         count += 1
 
-    print(f"\n{count} bundle(s) written to {Path(args.content_root)}", file=sys.stderr)
+    print(f"\n{count} bundle(s) written to {Path(args.content_root)}, "
+          f"{exporter.attached_count} attached comment(s)", file=sys.stderr)
     return 0
 
 
