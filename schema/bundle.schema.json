@@ -34,9 +34,28 @@
     "components": {
       "type": "array",
       "items": { "$ref": "#/$defs/component" }
+    },
+    "attached": {
+      "description": "Entities that belong to this page but are not components, keyed by entity type (e.g. \"comment\"). Threading uses the named fields parent and order, never array position alone.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": { "$ref": "#/$defs/attachedEntity" }
+      }
     }
   },
   "$defs": {
+    "attachedEntity": {
+      "description": "One attached entity. `id` is unique within its list; `parent` names another id in the same list, or is null.",
+      "type": "object",
+      "required": ["id"],
+      "properties": {
+        "id": { "type": ["integer", "string"] },
+        "parent": { "type": ["integer", "string", "null"] },
+        "order": { "type": ["integer", "null"], "minimum": 1 },
+        "fields": { "type": "object" }
+      }
+    },
     "component": {
       "type": "object",
       "required": ["id", "type"],

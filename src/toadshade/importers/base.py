@@ -71,6 +71,10 @@ class BundleDraft:
     #: Sub-path under the content root, mirroring the URL tree. Defaults to the
     #: alias with its leading slash and final segment removed.
     directory: str | None = None
+    #: Entities that belong to this page but are not part of its component
+    #: tree, keyed by entity type: ``{"comment": [ {...}, ... ]}``. Each record
+    #: has an ``id``; a threaded one names its ``parent`` and ``order``.
+    attached: dict = field(default_factory=dict)
 
     def to_json(self) -> dict:
         data = {
@@ -82,6 +86,8 @@ class BundleDraft:
         }
         if self.meta:
             data["meta"] = self.meta
+        if self.attached:
+            data["attached"] = self.attached
         return data
 
 
@@ -291,4 +297,77 @@ def markdown_for(draft: BundleDraft) -> str:
                 lines.extend(["---", ""])
 
     emit(draft.components)
+    lines.extend(markdown_for_comments((draft.attached or {}).get("comment") or []))
     return "\n".join(lines)
+
+
+def comment_tree(comments: list) -> list:
+    """Attached comments as ``(comment, number, depth)`` in thread order:
+    children follow their parent, siblings by `order`, numbered "1", "1.1",
+    "2". A comment whose parent is not in the list is shown at the top level
+    rather than dropped (the validator warns about it)."""
+    ids = {c.get("id") for c in comments}
+    children: dict = {}
+    for comment in comments:
+        parent = comment.get("parent")
+        children.setdefault(parent if parent in ids else None, []).append(comment)
+    for siblings in children.values():
+        siblings.sort(key=lambda c: (c.get("order") is None, c.get("order") or 0))
+
+    out = []
+
+    def visit(parent, prefix, depth):
+        for i, comment in enumerate(children.get(parent, []), start=1):
+            number = f"{prefix}.{i}" if prefix else str(i)
+            out.append((comment, number, depth))
+            visit(comment.get("id"), number, depth + 1)
+
+    visit(None, "", 0)
+    return out
+
+
+def comment_body(comment: dict):
+    """The field that holds a comment's prose: `comment_body`, else the first
+    text-shaped field (a dict with `value` and `body_html`)."""
+    fields = comment.get("fields") or {}
+    if isinstance(fields.get("comment_body"), dict):
+        return "comment_body", fields["comment_body"]
+    for name, value in fields.items():
+        if isinstance(value, dict) and "value" in value and "body_html" in value:
+            return name, value
+    return None, None
+
+
+def markdown_for_comments(comments: list) -> list:
+    """A "Comments" section: one heading per comment, numbered by thread
+    position, with who wrote it and when, then the body as Markdown. The meta
+    line deliberately does not use `id:`, which is the component join key."""
+    if not comments:
+        return []
+    lines = ["## Comments", ""]
+    for comment, number, depth in comment_tree(comments):
+        subject = comment.get("subject") or f"Comment {comment.get('id')}"
+        lines.append(f"{'#' * min(depth + 3, 6)} {number}. {subject}")
+        lines.append("")
+        author = comment.get("author") or {}
+        parts = [f"comment: `{comment.get('id')}`"]
+        if author.get("name"):
+            parts.append(f"by {author['name']}")
+        if comment.get("created"):
+            parts.append(str(comment["created"]))
+        if comment.get("status") in (0, False):
+            parts.append("unpublished")
+        lines.extend([f"*{' · '.join(parts)}*", ""])
+        body_name, body = comment_body(comment)
+        if body and (body.get("value") or "").strip():
+            lines.extend([str(body["value"]), ""])
+        for name, value in (comment.get("fields") or {}).items():
+            if name == body_name or value in (None, "", []):
+                continue
+            rendered = format_value(value)
+            if len(rendered) == 1 and not rendered[0].startswith("- "):
+                lines.extend([f"**{name}:** {rendered[0]}", ""])
+            else:
+                lines.extend([f"**{name}:**", ""] + rendered + [""])
+    lines.extend(["---", ""])
+    return lines

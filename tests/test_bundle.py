@@ -275,3 +275,66 @@ def test_render_does_not_repeat_the_page_title():
         "photo": [{"id": "b", "type": "media", "props": {"title": "Page"}}],
     }}])
     assert render_html(data).count(">Page</h") == 1, "not at the top, not in a slot"
+
+
+# -- attached entities ------------------------------------------------------
+
+
+def _comments_bundle(tmp_path, comments):
+    return _bundle(tmp_path, {
+        "toadshade": "0.1", "slug": "page", "title": "Page", "alias": "/page",
+        "components": [{"id": "s1", "type": "text", "props": {"body": "Hello"}}],
+        "attached": {"comment": comments},
+    })
+
+
+def test_attached_comments_validate_and_a_missing_parent_warns(tmp_path):
+    good = _comments_bundle(tmp_path, [
+        {"id": 1, "subject": "A", "parent": None, "order": 1,
+         "fields": {"comment_body": {"value": "a", "format": None, "body_html": "<p>a</p>"}}},
+        {"id": 2, "subject": "B", "parent": 1, "order": 1, "fields": {}},
+    ])
+    report = validate_bundle(good)
+    assert report.ok, report.errors
+    assert not [w for w in report.warnings if "parent" in w]
+
+    orphan = _comments_bundle(tmp_path / "orphan", [
+        {"id": 1, "parent": None, "order": 1},
+        {"id": 2, "parent": 99, "order": 1},
+    ])
+    report = validate_bundle(orphan)
+    assert report.ok
+    assert any("attached.comment 2: parent 99 is not among its siblings" in w for w in report.warnings)
+
+    duplicate = _comments_bundle(tmp_path / "dup", [{"id": 1}, {"id": 1}])
+    assert any("duplicate id 1" in e for e in validate_bundle(duplicate).errors)
+
+    not_a_list = _bundle(tmp_path / "list", {
+        "toadshade": "0.1", "slug": "page", "title": "Page", "alias": "/page",
+        "components": [], "attached": {"comment": {"id": 1}},
+    })
+    assert any("must be a list" in e for e in validate_bundle(not_a_list).errors)
+
+
+def test_render_threads_attached_comments(tmp_path):
+    html = render_html({
+        "slug": "page", "title": "Page", "alias": "/page", "components": [],
+        "attached": {"comment": [
+            # Listed out of thread order on purpose: named fields decide.
+            {"id": 3, "subject": "Second", "parent": None, "order": 2, "status": 1,
+             "author": {"name": "Bea"}, "created": "2026-03-14T10:00:00+00:00",
+             "fields": {"comment_body": {"value": "two", "format": None, "body_html": "<p>two</p>"}}},
+            {"id": 2, "subject": "Reply", "parent": 1, "order": 1, "status": 0,
+             "author": {"name": "Cal"}, "fields": {"comment_body": {"value": "r <b>x</b>", "format": None,
+                                                                     "body_html": "<p>r <script>bad()</script><b>x</b></p>"}}},
+            {"id": 1, "subject": "First", "parent": None, "order": 1, "status": 1,
+             "author": {"name": "Ann"}, "fields": {"comment_body": {"value": "one\n\ntwo", "format": None, "body_html": ""}}},
+        ]},
+    })
+    section = html[html.index('<section class="comments">'):]
+    assert section.index('id="comment-1"') < section.index('id="comment-2"') < section.index('id="comment-3"')
+    assert '<span class="num">1.1</span>' in section
+    assert "<p>one</p><p>two</p>" in section, "a body with no body_html falls back to paragraphs"
+    assert "bad()" not in section and "<b>x</b>" in section
+    assert 'class="comment unpublished" id="comment-2"' in section
+    assert "Mar 14, 2026" in section

@@ -331,6 +331,70 @@ def render_component(component: dict, number: str, depth: int = 0, page_title=No
 
 
 # --------------------------------------------------------------------------
+# 4b. Attached comments: a discussion section after the components
+# --------------------------------------------------------------------------
+
+
+def render_comments(comments: list) -> str:
+    """`attached.comment` as a threaded discussion. Replies nest under their
+    `parent` in `order`; a reply whose parent is missing is shown at the top
+    level. Bodies are sanitized exactly like a component's `body_html`."""
+    if not comments:
+        return ""
+    from .importers.base import comment_body, comment_tree  # noqa: PLC0415
+
+    # comment_tree puts top-level comments (and any reply whose parent is
+    # missing) at depth 0, so nesting follows it rather than raw `parent`.
+    by_parent: dict = {}
+    for comment, number, depth in comment_tree(comments):
+        key = None if depth == 0 else comment.get("parent")
+        by_parent.setdefault(key, []).append((comment, number))
+
+    def thread(parent) -> str:
+        items = by_parent.get(parent) or []
+        if not items:
+            return ""
+        out = ['<ol class="thread">']
+        for comment, number in items:
+            out.append("<li>" + render_comment(comment, number) + thread(comment.get("id")) + "</li>")
+        out.append("</ol>")
+        return "\n".join(out)
+
+    return (f'<section class="comments">\n<h2>Comments ({len(comments)})</h2>\n'
+            + thread(None) + "\n</section>")
+
+
+def render_comment(comment: dict, number: str) -> str:
+    from .importers.base import comment_body  # noqa: PLC0415
+
+    author = comment.get("author") or {}
+    unpublished = comment.get("status") in (0, False)
+    classes = "comment" + (" unpublished" if unpublished else "")
+    out = [f'<article class="{classes}" id="comment-{esc(comment.get("id", ""))}">']
+    out.append(
+        f'<p class="meta"><span class="num">{esc(number)}</span>'
+        f'<code class="type">comment</code><code class="id">{esc(comment.get("id", ""))}</code></p>'
+    )
+    header = [f'<span class="author">{esc(author.get("name") or "Anonymous")}</span>']
+    when = format_date(comment.get("created"))
+    if when:
+        header.append(f'<time datetime="{esc(comment["created"])}">{esc(when)}</time>')
+    if unpublished:
+        header.append('<span class="badge">unpublished</span>')
+    out.append("<header>" + " · ".join(header) + "</header>")
+    if comment.get("subject"):
+        out.append(f"<h3>{esc(comment['subject'])}</h3>")
+    _name, body = comment_body(comment)
+    if body and body.get("body_html"):
+        out.append(f'<div class="prose">{sanitize_html(body["body_html"])}</div>')
+    elif body and body.get("value"):
+        paragraphs = [p.strip() for p in str(body["value"]).split("\n\n") if p.strip()]
+        out.append('<div class="prose">' + "".join(f"<p>{esc(p)}</p>" for p in paragraphs) + "</div>")
+    out.append("</article>")
+    return "\n".join(out)
+
+
+# --------------------------------------------------------------------------
 # 5. The page wrapper
 # --------------------------------------------------------------------------
 
@@ -399,6 +463,16 @@ ul.items { margin: 0; padding-left: 1.1rem; }
 .structure-toggle:checked ~ main .slot-name { display: block; margin: 0 0 .5rem;
   font: .68rem ui-monospace, Menlo, monospace; letter-spacing: .06em; text-transform: uppercase; color: #8c8f94; }
 
+.comments { margin-top: 3rem; padding-top: 1.5rem; border-top: 1px solid var(--line); }
+.comments ol.thread { list-style: none; margin: 0; padding: 0; }
+.comments ol.thread ol.thread { margin-left: 1.5rem; padding-left: 1rem; border-left: 2px solid var(--line); }
+.comment { margin: 1.25rem 0; }
+.comment header { font-size: .85rem; color: var(--muted); }
+.comment header .author { font-weight: 600; color: var(--ink); }
+.comment h3 { font-size: 1.05rem; margin: .25rem 0 .5rem; }
+.comment .badge { background: #fcf0c8; color: #6d4c00; padding: 0 .45rem; border-radius: 3px; font-size: .75rem; }
+.comment.unpublished { opacity: .75; }
+
 footer.page { max-width: 46rem; margin: 0 auto; padding: 1rem 1.25rem 3rem;
   border-top: 1px solid var(--line); font-size: .75rem; color: var(--muted); }
 
@@ -428,7 +502,7 @@ PAGE = """<!doctype html>
 <header class="page"><h1>{title}</h1></header>
 {components}
 </main>
-<footer class="page">Generated from {source} · bundle <code>{slug}</code> · {count} components. A preview, not the live site: edits belong in the bundle.</footer>
+<footer class="page">Generated from {source} · bundle <code>{slug}</code> · {count} components{attached}. A preview, not the live site: edits belong in the bundle.</footer>
 </body>
 </html>
 """
@@ -441,6 +515,9 @@ def render_html(bundle: dict, source_name: str = "the bundle") -> str:
     body = "\n".join(
         render_component(c, str(i), 0, title) for i, c in enumerate(components, start=1)
     )
+    comments = (bundle.get("attached") or {}).get("comment") or []
+    if comments:
+        body += "\n" + render_comments(comments)
 
     def total(items) -> int:
         return sum(
@@ -455,6 +532,7 @@ def render_html(bundle: dict, source_name: str = "the bundle") -> str:
         css=CSS,
         components=body,
         count=total(components),
+        attached=f" · {len(comments)} comments" if comments else "",
     )
 
 
