@@ -304,6 +304,66 @@ A `sqlite:///site.db` URL needs no extra. The tests run that way, against
 `tests/fixtures/drupal10.sql`, a synthetic Drupal 10 database built by
 `tests/fixtures/make_drupal10.py`.
 
+### Attached comments (added 2026-11-08)
+
+A comment belongs to the page it is on, so it lives in that page's bundle
+(SPEC rule 1, "one page, one directory"), under a new top-level JSON key
+`attached`, keyed by entity type:
+
+```json
+"attached": {
+  "comment": [
+    {
+      "id": 1, "uuid": "…", "bundle": "comment", "subject": "Lovely report",
+      "author": {"name": "ranger-jo", "uid": "/staff/ranger-jo", "hostname": "192.0.2.10"},
+      "created": "2026-03-14T09:21:41+00:00", "changed": "…", "status": 1, "langcode": "en",
+      "thread": "01/", "parent": null, "order": 1, "field_name": "comment",
+      "fields": {
+        "comment_body": {"value": "Saw *trilliums* on the ridge trail.", "format": "basic_html",
+                         "body_html": "<p>Saw <em>trilliums</em> on the ridge trail.</p>"}
+      }
+    }
+  ]
+}
+```
+
+- Read from `comment_field_data` (joined to `comment` for the uuid), matched
+  on `entity_type`, `entity_id` and `field_name`; `comment_body` and any
+  other field on the comment bundle come through `field_definitions()` like
+  node fields. Unpublished comments are included with `status: 0`.
+- **Threading is in named fields.** `parent` is the parent comment's id or
+  null; `order` is the 1-based position among siblings (same `field_name`
+  and `parent`) in Drupal's thread order; `thread` is Drupal's vancode
+  string as stored. The list is written in thread order too, but nothing
+  may rely on array position alone.
+- `author.name` is the name column (the username for an account, what an
+  anonymous visitor typed otherwise); `author.uid` is the account's URL,
+  present only when there is one. `mail`, `homepage` and `hostname` are
+  **kept** — an anonymous commenter's only identity. Filtering them is a
+  separate decision, as with user `mail` (see `--include-account-secrets`).
+- Text fields flatten to `{value, format, body_html}`: `value` is Markdown
+  (what a component's `body` holds), `body_html` the HTML after the text
+  format's filters, as the site shows it. Files become `$asset` references
+  and are copied into the bundle's `assets/`.
+- The comment *field* on the host still goes to `meta` (open / closed).
+- Markdown layer: a `## Comments` section after the components, one heading
+  per comment numbered by thread position (`### C1.`, `#### C1.1.` for a
+  reply — the C keeps it distinct from component numbers) with author, date
+  and the body as Markdown. Its meta line is `*comment: \`1\` · by … *`, not
+  `id:`, so `toadshade validate`'s Markdown join is not confused.
+- HTML preview: a threaded discussion section after the components, bodies
+  sanitized like any `body_html`, unpublished comments badged.
+- `toadshade validate` accepts `attached` (schema: `attachedEntity`, `id`
+  required), errors on a duplicate id or a non-list, and warns when a
+  `parent` is not among its siblings.
+- On by default; `--no-attached` skips. The run summary prints the count.
+
+Checked against sfdug.org's local copy (Drupal CMS 2 on 11.4, Comment
+enabled and four test comments added locally only): 4 comments on one
+Meeting node, 0 errors. Rendering a comment's own entity-reference or
+paragraph fields is untested; they come through `flatten()` as the
+component minus its id.
+
 ### What it does not do (yet)
 
 - No revisions other than the default, and no translations.
@@ -447,7 +507,12 @@ built by `tests/fixtures/make_backdrop1.py`.
 - No revisions other than the current one, and no translation nodes.
 - Contrib field types not listed above export as generic dict/scalar props.
   Contrib Paragraphs for Backdrop is not embedded.
-- No comments.
+- Comments (added 2026-11-08): read from Backdrop's `comment` table and
+  `field_data_comment_body` into `attached.comment`, exactly as the Drupal
+  exporter does (see "Attached comments" above). `BackdropDatabase.
+  comments_for()` synthesizes `entity_type`/`entity_id`/`field_name` and the
+  `comment_node_{type}` bundle from `nid`; there is no uuid. Checked against
+  dreamspeak.com: 14 comments on 3 nodes.
 
 
 ---
@@ -754,4 +819,4 @@ export describes them in a hand-written `_site/code.json`.
 - Snippets, documents as page fields, and `wagtail.contrib.settings` are read
   only where a page's own table references them.
 
-Last updated: 2026-11-01 by claude (merge of the export/* and formats/default-content branches)
+Last updated: 2026-11-08 by claude (attached comments, Drupal and Backdrop)
