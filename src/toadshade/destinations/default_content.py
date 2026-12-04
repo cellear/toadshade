@@ -86,6 +86,7 @@ from ..bundle import Bundle
 from ..importers.base import slugify
 from ..render import format_date, format_range, is_asset, is_url, looks_like_image, pretty
 from .base import Destination, entity_kind, source_bundle
+from .drupal_config import find_schema, generate, load_schema
 from .mapping import SLOT_TYPES, BundleSpec, FieldSpec, Mapping, ParagraphSpec
 
 GENERATOR = f"toadshade-to-default-content {__version__}"
@@ -1080,6 +1081,8 @@ class ToadshadeToDefaultContent(Destination):
         site_dir=None,
         front_alias: Optional[str] = None,
         recipe_requires=(),
+        config: Optional[dict] = None,
+        install=(),
     ):
         super().__init__(content_root, out_dir, only)
         self.node_type = node_type
@@ -1098,6 +1101,8 @@ class ToadshadeToDefaultContent(Destination):
         self.site_dir = Path(site_dir) if site_dir else None
         self.front_alias = front_alias
         self.recipe_requires = list(recipe_requires or ())
+        self.config = dict(config or {})        # config name → data, written to config/ in the recipe
+        self.install = list(install or ())      # modules recipe.yml installs first
         self.front_page: Optional[str] = None   # the alias page.front should point at
         self.entities: dict = {}   # uuid → (entity_type, data)
         self.selected: list = []
@@ -1167,6 +1172,11 @@ class ToadshadeToDefaultContent(Destination):
             (folder / f"{entity_uuid}.yml").write_text(dump_yaml(data), encoding="utf-8")
         for record in self.files.records():
             (content / "file" / record.name).write_bytes(record.data)
+        if self.config:
+            config_dir = self.out_dir / "config"
+            config_dir.mkdir(parents=True, exist_ok=True)
+            for name, data in sorted(self.config.items()):
+                (config_dir / f"{name}.yml").write_text(dump_yaml(data), encoding="utf-8")
         if self.recipe:
             recipe = {
                 "name": self.recipe,
@@ -1175,8 +1185,17 @@ class ToadshadeToDefaultContent(Destination):
             }
             if self.recipe_requires:
                 recipe["recipes"] = list(self.recipe_requires)
+            if self.install:
+                recipe["install"] = list(self.install)
+            config_section: dict = {}
+            if self.config:
+                # Config that already exists on the destination is left alone
+                # instead of failing the apply when it differs.
+                config_section["strict"] = False
             if self.front_page:
-                recipe["config"] = {"actions": {"system.site": {"simpleConfigUpdate": {"page.front": self.front_page}}}}
+                config_section["actions"] = {"system.site": {"simpleConfigUpdate": {"page.front": self.front_page}}}
+            if config_section:
+                recipe["config"] = config_section
             (self.out_dir / "recipe.yml").write_text(dump_yaml(recipe), encoding="utf-8")
         counts = {}
         for entity_type, _data in self.entities.values():
@@ -1188,11 +1207,16 @@ class ToadshadeToDefaultContent(Destination):
             + f"term field `{self.tags_field or 'none'}`, users `{self.users}`."
         )
         if not self.mapping.is_empty():
-            where = f" from `{self.mapping.source}`" if self.mapping.source else ""
+            where = f"file from `{self.mapping.source}`" if self.mapping.source else "generated from the schema"
             note += (
-                f" Mapping file{where}: {len(self.mapping.bundles)} bundle spec(s), "
-                f"{len(self.mapping.fields)} field spec(s); unmapped bundles and props take the generic path above."
+                f" Mapping {where}: {len(self.mapping.bundles)} bundle spec(s), "
+                f"{len(self.mapping.fields)} field spec(s)"
             )
+            if self.mapping.paragraphs:
+                note += f", {len(self.mapping.paragraphs)} paragraph spec(s)"
+            note += "; unmapped bundles and props take the generic path above."
+        if self.config:
+            note += f" Config: {len(self.config)} file(s) in `config/`; recipe installs {', '.join(self.install)}."
         self.report.notes.append(note)
 
     # -- entities ---------------------------------------------------------
@@ -1513,6 +1537,12 @@ def build_parser() -> argparse.ArgumentParser:
     mapped.add_argument("--site-dir", default=None, metavar="DIR", help="the export's _site/ folder; menus.json there becomes menu_link_content entities for the menus the mapping names")
     mapped.add_argument("--front-alias", default=None, metavar="ALIAS", help="path alias for the bundle whose alias is `/`; recipe.yml then sets system.site page.front to it")
     mapped.add_argument("--recipe-requires", action="append", default=[], metavar="NAME", help="a recipe this one depends on (repeatable); written to recipe.yml")
+    generated = parser.add_argument_group("generated destination", "for an empty Drupal site: build the content model from the tree's _site/schema.json (SPEC 7a)")
+    generated.add_argument("--generate-config", action="store_true", help="read _site/schema.json and write the content types, paragraph types, fields and displays into the recipe's config/, with a mapping to match; --mapping, if given, still wins")
+    generated.add_argument("--schema", default=None, metavar="FILE", help="the schema file (default: _site/schema.json beside or inside the content root, or in --site-dir)")
+    generated.add_argument("--write-mapping", default=None, metavar="FILE", help="write the generated mapping as JSON to FILE, to hand-edit and pass back with --mapping")
+    generated.add_argument("--components-field", default="field_components", metavar="NAME", help="paragraphs field added to a page type whose schema has none (default: field_components)")
+    generated.add_argument("--no-displays", action="store_true", help="do not generate form and view displays")
     return parser
 
 
@@ -1525,6 +1555,23 @@ def main(argv=None) -> int:
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         print(f"--mapping: {exc}", file=sys.stderr)
         return 2
+    generated = None
+    if args.generate_config or args.write_mapping:
+        schema_path = Path(args.schema) if args.schema else find_schema(root, args.site_dir)
+        if schema_path is None or not schema_path.is_file():
+            print("--generate-config: no _site/schema.json found beside or inside the content root; pass --schema FILE", file=sys.stderr)
+            return 2
+        try:
+            generated = generate(load_schema(schema_path), components_field=args.components_field, files_dir=args.files_dir,
+                                 langcode=args.langcode, displays=not args.no_displays, text_format=args.text_format)
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            print(f"--generate-config: {exc}", file=sys.stderr)
+            return 2
+        if args.write_mapping:
+            Path(args.write_mapping).parent.mkdir(parents=True, exist_ok=True)
+            Path(args.write_mapping).write_text(json.dumps(generated.mapping, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        if mapping is None:
+            mapping = Mapping.from_dict(generated.mapping)
     tool = ToadshadeToDefaultContent(
         root, args.out_dir, only=args.only,
         node_type=args.node_type, vocabulary=args.vocabulary,
@@ -1533,7 +1580,13 @@ def main(argv=None) -> int:
         text_format=args.text_format, langcode=args.langcode, users=args.users,
         files_dir=args.files_dir, files_url=args.files_url, recipe=recipe, clean=args.clean,
         mapping=mapping, site_dir=args.site_dir, front_alias=args.front_alias, recipe_requires=args.recipe_requires,
+        config=generated.config if (generated is not None and args.generate_config) else None,
+        install=generated.install if (generated is not None and args.generate_config) else (),
     )
+    if generated is not None:
+        for kind, detail in generated.losses:
+            tool.report.lost(None, kind, detail)
+        tool.report.notes.extend(generated.notes)
     try:
         report = tool.run()
     except FileNotFoundError as exc:
