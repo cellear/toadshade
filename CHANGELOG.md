@@ -1,11 +1,66 @@
 # Changelog
 
-## Unreleased — 0.2 draft (SPEC only, 2026-11-07)
+## Unreleased — 0.2 implemented in code (2026-12-03)
 
-`SPEC.md` is now a 0.2 draft. Nothing in this entry is implemented unless it
-says so; the draft is what the code should grow into, written after six
-sites were exported in October 2026 and every one needed something 0.1 could
-not say. Open choices are marked "(draft decision)" in the text.
+The code now writes what the 0.2 draft below describes, except where the
+"Still SPEC only" list says otherwise. Branch `layout/type-first`.
+
+- **Bundle keys.** `BundleDraft` and the JSON writer carry `type`
+  (required for 0.2 bundles; `page` for hand-written and Apple Notes
+  bundles), `parent` (the parent page's alias) and `order`. Bundles say
+  `"toadshade": "0.2"`. `schema/bundle.schema.json` adds the three keys and
+  a `$raw` definition; `type` is required unless `toadshade` is `0.1`, so
+  0.1 bundles still validate. Exporters fill `type` from the node bundle /
+  `user` / `entity_type-bundle` (Drupal, Backdrop), `post_type`
+  (WordPress), the `--types` name or model (Wagtail), the kind (Pelican);
+  `parent`/`order` from WordPress `post_parent`/`menu_order`, the Wagtail
+  tree, and Drupal/Backdrop term parent and weight.
+- **Layout.** `--layout type|url` on every exporter, default `type`:
+  `content/<type>/<slug>/` with the slug from the alias's last segment
+  (`/` → `home`, `-2`/`-3` within a type folder). `--layout url` is 0.1's
+  placement unchanged; `--sections` applies to it only.
+- **The tree.** The positional argument of every exporter is now the tree
+  root: bundles under `ROOT/content/`, `toadshade.json` and `index.json` at
+  the root, `_site/` beside them. The 0.1 `content_root=` keyword still
+  works and names the tree root.
+- **Manifest `toadshade.json`** written once per run by the shared
+  `Exporter.finish()`: source, snapshot, exporter name/version/git commit,
+  the command line with URL passwords removed, layout, flags, what is in
+  `_site/`, and a gaps table (`unresolved-asset`, `entity-type-skipped`,
+  `not-exported`, `field-type-passthrough`).
+- **`$raw` passthrough** in the Drupal family for field types with their own
+  columns and no rule; listed in the gaps table and marked in `schema.json`.
+- **Derived `index.json`** (path, slug, alias, title, type, parent, order,
+  content hash over JSON + Markdown + assets, sorted by alias), written at the
+  end of every export. New commands `toadshade index` (regenerate) and
+  `toadshade status` (added / removed / moved / retitled / re-parented /
+  re-ordered / changed; exit 1 on drift); `toadshade render` refreshes the
+  index in a tree.
+- **Validator** checks 8–12: duplicate alias is an error; directory vs alias
+  under the manifest's layout is a warning (both layouts tried when there is
+  no manifest); unresolved `parent` is a warning; `$raw` shape; `type`
+  required for 0.2; `parent`/`order` shape. `toadshade validate` accepts a
+  tree root, a bare bundle directory or one bundle. Bundle detection compares
+  `{slug}.json` case-exactly (on macOS `TOADSHADE/toadshade.json` used to
+  look like a bundle).
+- **`_site/schema.json`** from the Drupal and Backdrop exporters: one entry
+  per entity type and bundle present, fields with type / label / cardinality
+  / required / target_type / target_bundles / populated, `pages`,
+  `attached_to`. The generic writer is in the `Exporter` base; the other
+  exporters return nothing yet.
+- Wagtail `--site-dir` takes an optional DIR (default the tree's `_site/`)
+  and the sidecars are listed in the manifest.
+
+Still SPEC only: `_site/entities/` writers, the tree's `index.html` and
+`README.md`, `$raw` rendering as a details row, `embed` in the shared
+builder, and the rest of §9.
+
+## 0.2 draft (SPEC, 2026-11-07)
+
+`SPEC.md` is a 0.2 draft, written after six sites were exported in October
+2026 and every one needed something 0.1 could not say. Open choices are
+marked "(draft decision)" in the text. The entry above says which of it the
+code now does.
 
 - **Design rules** (§1): the alias is the identity and the directory is
   advice; nothing may live only in the index; nothing is dropped silently;
@@ -44,9 +99,7 @@ not say. Open choices are marked "(draft decision)" in the text.
   dates with offsets.
 - `README.md`: the "no manifest" paragraph replaced; status updated.
 
-Not done here: `schema/bundle.schema.json` still describes 0.1 plus
-`attached`; it needs `type`, `parent`, `order` and `$raw` when the code
-catches up.
+`schema/bundle.schema.json` caught up on 2026-12-03 (entry above).
 
 ## 0.1.0 — unreleased
 
