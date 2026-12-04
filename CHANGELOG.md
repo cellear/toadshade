@@ -1,5 +1,39 @@
 # Changelog
 
+## Unreleased — Drupal destination: Paragraphs and generated config (2026-12-03)
+
+`toadshade-to-default-content` can now carry a page's component tree into
+Drupal as Paragraphs instead of flattening it into one body, and can build
+the content model it needs from the tree's `_site/schema.json`. Branch
+`destinations/paragraphs`; see `AMS/DOC/destinations.md` and
+`AMS/DOC/exporter-contract-fielded-cms.md`.
+
+- **Mapping** (`destinations/mapping.py`): a `paragraphs` section (component
+  type → `{bundle, props, slots, fields}`), `components_field` (global or per
+  bundle spec), a `paragraphs` field type, and `props` on bundle specs to
+  rename a prop to its field. Bundle specs are looked up by the bundle's
+  top-level `type` first (SPEC 0.2), then the top component's type, then the
+  source bundle name. Without a `paragraphs` section nothing changes.
+- **Writer**: each component becomes a paragraph record nested inline in its
+  host's `entity_reference_revisions` item (`{entity: {_meta, default}}`),
+  recursing through slots, in document order; the shape `drush dcer`
+  exports and core's recipe importer reads (fixture
+  `tests/fixtures/default-content-paragraphs-export/`). Images and files in
+  paragraphs are `file` entities the host node depends on. New loss kinds:
+  `paragraph-unmapped` (flattened into a `text` paragraph, else the body),
+  `paragraph-prop-dropped`, `paragraph-slot-hoisted`, `raw-as-json`.
+- **`--generate-config`** (`destinations/drupal_config.py`): from
+  `_site/schema.json` (SPEC 7a) writes `config/` into the recipe: node
+  types, paragraph types, field storages and instances, form displays with
+  the Paragraphs widget, view displays; `$raw` and unknown field types
+  become `text_long` holding JSON (`config-raw-field`); a page type with no
+  paragraphs field gets `field_components`. `recipe.yml` gains `install`
+  and `config: strict: false`. `--write-mapping FILE` writes the derived
+  mapping to hand-edit; `--schema`, `--components-field`, `--no-displays`.
+- Proved on a Drupal 11.4.14 site with Paragraphs 1.23: the generated recipe
+  applies and `tests/fixtures/paragraphs-tree/` imports as 4 nodes with 14
+  paragraphs (2 nested) and 2 files. Tests 256 → 274.
+
 ## Unreleased — 0.2 draft (SPEC only, 2026-11-07)
 
 `SPEC.md` is now a 0.2 draft. Nothing in this entry is implemented unless it
