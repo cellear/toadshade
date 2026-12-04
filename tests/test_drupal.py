@@ -444,3 +444,118 @@ def test_cli_reads_a_sqlite_url(tmp_path, connection, capsys):
 
     with pytest.raises(SystemExit):
         main([str(root), "--db", f"sqlite:///{database}", "--entity-types", "paragraph"])
+
+
+# -- attached comments ------------------------------------------------------
+
+
+def test_comments_are_read_in_thread_order(connection):
+    db = DrupalDatabase(connection)
+    comments = db.comments_for("node", 4)
+    assert [c["id"] for c in comments] == [1, 2, 3, 4], "01/, 01.00/, 02/, 03/"
+    assert all(c["entity_type"] == "comment" for c in comments)
+    assert comments[0]["base"]["field_name"] == "comment"
+    assert comments[0]["base_references"]["uid"]["alias"] == "/staff/ranger-jo"
+    body = next(f for f in comments[0]["fields"] if f["name"] == "comment_body")
+    assert body["values"][0]["format"] == "basic_html"
+    assert db.comments_for("node", 1) == []
+
+
+def test_attached_comments_have_the_record_shape(root):
+    data = Bundle.load(root / "news/spring-bloom-report").data
+    comments = data["attached"]["comment"]
+    assert [c["id"] for c in comments] == [1, 2, 3, 4]
+    first = comments[0]
+    assert set(first) == {
+        "id", "uuid", "bundle", "subject", "author", "created", "changed", "status",
+        "langcode", "thread", "parent", "order", "field_name", "fields",
+    }
+    assert first["bundle"] == "comment" and first["uuid"] == "comment-1"
+    assert first["subject"] == "Lovely report"
+    assert first["author"] == {"name": "ranger-jo", "uid": "/staff/ranger-jo", "hostname": "192.0.2.10"}
+    assert first["created"].startswith("2026-03-14T")
+    assert first["field_name"] == "comment"
+    assert first["fields"]["comment_body"] == {
+        "value": "Saw *trilliums* on the ridge trail.",
+        "format": "basic_html",
+        "body_html": "<p>Saw <em>trilliums</em> on the ridge trail.</p>",
+    }
+    # An anonymous commenter's mail and hostname are kept, deliberately.
+    visitor = comments[1]["author"]
+    assert visitor == {"name": "Visitor", "mail": "visitor@example.net",
+                       "homepage": "https://visitor.example.net", "hostname": "203.0.113.5"}
+    assert "uid" not in visitor
+    # The comment field's own setting still goes to meta, as before.
+    assert data["meta"]["comment"] == {"status": 2}
+    # A page with no comments has no attached key at all.
+    assert "attached" not in Bundle.load(root / "home").data
+
+
+def test_attached_comments_thread_by_named_fields(root):
+    comments = Bundle.load(root / "news/spring-bloom-report").data["attached"]["comment"]
+    by_id = {c["id"]: c for c in comments}
+    assert (by_id[1]["parent"], by_id[1]["order"], by_id[1]["thread"]) == (None, 1, "01/")
+    assert (by_id[2]["parent"], by_id[2]["order"], by_id[2]["thread"]) == (1, 1, "01.00/")
+    assert (by_id[3]["parent"], by_id[3]["order"]) == (None, 2)
+    assert (by_id[4]["parent"], by_id[4]["order"]) == (None, 3)
+
+
+def test_unpublished_comments_are_included_with_status(root):
+    comments = Bundle.load(root / "news/spring-bloom-report").data["attached"]["comment"]
+    assert [c["status"] for c in comments] == [1, 1, 1, 0]
+    assert comments[3]["subject"] == "Cheap boots"
+
+
+def test_comment_bodies_honour_text_formats(root):
+    comments = Bundle.load(root / "news/spring-bloom-report").data["attached"]["comment"]
+    plain = comments[2]["fields"]["comment_body"]
+    assert plain["format"] == "plain_text"
+    assert plain["body_html"].startswith("<p>Thanks all.</p>\n<p>More next week: <a href=")
+    assert plain["value"].startswith("Thanks all.\n\nMore next week: [https://")
+
+
+def test_comments_in_the_markdown_layer(root):
+    markdown = (root / "news/spring-bloom-report/spring-bloom-report.md").read_text()
+    comments = markdown[markdown.index("## Comments"):]
+    assert "### C1. Lovely report" in comments
+    assert "*comment: `1` · by ranger-jo · 2026-03-14T" in comments
+    assert "Saw *trilliums* on the ridge trail." in comments
+    assert "#### C1.1. Re: Lovely report" in comments, "a reply nests under its parent"
+    assert "### C2. Thanks all" in comments and "### C3. Cheap boots" in comments
+    assert "· unpublished*" in comments
+    assert "<p>" not in comments and "<script>" not in comments
+    # Comment meta lines must not look like component join keys.
+    assert Bundle.load(root / "news/spring-bloom-report").markdown_ids().count("1") == 0
+
+
+def test_comments_in_the_html_preview(root):
+    html = (root / "news/spring-bloom-report/spring-bloom-report.html").read_text()
+    section = html[html.index('<section class="comments">'):]
+    assert "<h2>Comments (4)</h2>" in section
+    assert section.index('id="comment-1"') < section.index('id="comment-2"') < section.index('id="comment-3"')
+    assert "<em>trilliums</em>" in section, "body_html is rendered"
+    assert "<script" not in section and "alert(" not in section, "and sanitized"
+    assert '<article class="comment unpublished" id="comment-4"' in section
+    assert section.count('<ol class="thread">') == 2, "one list at the top, one for the reply"
+    assert "· 4 comments." in html
+    # A page without comments has no discussion section.
+    assert '<section class="comments">' not in (root / "home/home.html").read_text()
+
+
+def test_attached_can_be_switched_off(tmp_path, connection, capsys):
+    root = tmp_path / "off"
+    exporter = DrupalToToadshade(connection, root, files_dir=FILES, attached=False)
+    list(exporter.export(render=False))
+    assert "attached" not in Bundle.load(root / "news/spring-bloom-report").data
+    assert exporter.attached_count == 0
+
+    database = tmp_path / "site.db"
+    disk = sqlite3.connect(database)
+    connection.backup(disk)
+    disk.close()
+    assert main([str(tmp_path / "cli"), "--db", f"sqlite:///{database}", "--no-render"]) == 0
+    assert "4 attached comment(s)" in capsys.readouterr().err
+    assert main([str(tmp_path / "cli2"), "--db", f"sqlite:///{database}", "--no-render",
+                 "--no-attached"]) == 0
+    assert "0 attached comment(s)" in capsys.readouterr().err
+    assert "attached" not in Bundle.load(tmp_path / "cli2/news/spring-bloom-report").data

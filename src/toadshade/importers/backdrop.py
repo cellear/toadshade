@@ -81,6 +81,12 @@ ENTITY_TYPES = {
         "rename": {"signature": "signature__value", "signature_format": "signature__format",
                    "picture": "picture__target_id"},
     },
+    # Comments (Drupal 7's `comment` table): never pages, read per node by
+    # `comments_for()` into the host bundle's `attached`. No uuid column.
+    "comment": {
+        "base": "comment", "id": "cid", "revision": None, "bundle": "comment_type",
+        "label": "subject", "path": None, "references": {"uid": "user"},
+    },
 }
 
 #: Backdrop field types whose Drupal 10 counterpart has another name, with the
@@ -257,6 +263,31 @@ class BackdropDatabase(DrupalDatabase):
                 value["alias"] = self.alias_for(path) or path
             return value
         return super()._enrich(definition, value, depth)
+
+    # -- attached entities ------------------------------------------------
+
+    def comments_for(self, entity_type: str, entity_id) -> list:
+        """Backdrop's `comment` table has `nid` where Drupal has `entity_type`,
+        `entity_id` and `field_name`, and a comment's bundle is
+        `comment_node_{type}` of its node. Those columns are synthesized here
+        so the shared `record()` and bundle layer apply unchanged; the body is
+        in `field_data_comment_body` like any other field."""
+        if entity_type != "node" or "comment" not in self.descriptors:
+            return []
+        if self._comments is None:
+            self._comments = {}
+            for row in self.optional_query(
+                f"SELECT c.*, n.type AS node_type FROM {self.table('comment')} c "
+                f"JOIN {self.table('node')} n ON n.nid = c.nid ORDER BY c.cid"
+            ):
+                row["comment_type"] = f"comment_node_{row.pop('node_type')}"
+                row["entity_type"], row["entity_id"] = "node", row.pop("nid")
+                row["field_name"] = "comment"
+                row.setdefault("uuid", None)
+                self._comments.setdefault(("node", row["entity_id"]), []).append(row)
+        rows = sorted(self._comments.get(("node", entity_id), []),
+                      key=lambda r: (r.get("thread") or "").rstrip("/"))
+        return [self.record("comment", row) for row in rows]
 
     # -- paths and files --------------------------------------------------
 
@@ -504,6 +535,8 @@ def main(argv=None) -> int:
                         help="keep users' password hashes and email addresses in bundle meta")
     parser.add_argument("--active-users-only", action="store_true",
                         help="skip blocked user accounts (spam registrations, say)")
+    parser.add_argument("--no-attached", action="store_true",
+                        help="do not write each node's comments into its bundle's `attached`")
     args = parser.parse_args(argv)
 
     entity_types = [t.strip() for t in args.entity_types.split(",") if t.strip()]
@@ -529,6 +562,7 @@ def main(argv=None) -> int:
         ),
         include_secrets=args.include_account_secrets,
         active_users_only=args.active_users_only,
+        attached=not args.no_attached,
     )
     if exporter.db.config("system.core") is None:
         parser.error("no Backdrop configuration found (system.core.json); "
@@ -539,7 +573,8 @@ def main(argv=None) -> int:
         print(path)
         count += 1
 
-    print(f"\n{count} bundle(s) written to {Path(args.content_root)}", file=sys.stderr)
+    print(f"\n{count} bundle(s) written to {Path(args.content_root)}, "
+          f"{exporter.attached_count} attached comment(s)", file=sys.stderr)
     return 0
 
 

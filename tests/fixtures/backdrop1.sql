@@ -1,4 +1,10 @@
 BEGIN TRANSACTION;
+CREATE TABLE comment (cid INTEGER, pid INTEGER, nid INTEGER, uid INTEGER, subject TEXT,
+  hostname TEXT, created INTEGER, changed INTEGER, status INTEGER, thread TEXT, name TEXT,
+  mail TEXT, homepage TEXT, langcode TEXT);
+INSERT INTO "comment" VALUES(1,0,4,2,'Lovely report','192.0.2.10',1773480101,1773480101,1,'01/','ranger-jo',NULL,NULL,'und');
+INSERT INTO "comment" VALUES(2,1,4,0,'Re: Lovely report','203.0.113.5',1773480102,1773480102,1,'01.00/','Visitor','visitor@example.net',NULL,'und');
+INSERT INTO "comment" VALUES(3,0,4,0,'Cheap boots','198.51.100.7',1773480103,1773480103,0,'02/','Spam Bot','bot@example.invalid',NULL,'und');
 CREATE TABLE field_data_body (entity_type TEXT, bundle TEXT, deleted INTEGER, entity_id INTEGER, revision_id INTEGER, language TEXT, delta INTEGER, body_value, body_summary, body_format);
 INSERT INTO "field_data_body" VALUES('node','page',0,1,1,'und',0,'<p>Welcome to the Toadshade Woods visitor pages.</p>',NULL,'filtered_html');
 INSERT INTO "field_data_body" VALUES('node','page',0,2,2,'und',0,'<h2>Hours</h2><ul><li>Dawn</li><li>Dusk</li></ul>',NULL,'filtered_html');
@@ -9,6 +15,10 @@ INSERT INTO "field_data_body" VALUES('node','post',0,6,6,'und',0,'<p>Informe en 
 INSERT INTO "field_data_body" VALUES('node','page',0,7,7,'und',0,'<p>We collect nothing.</p>',NULL,'filtered_html');
 INSERT INTO "field_data_body" VALUES('node','post',0,8,8,'und',0,'<p>A short loop through the ferns.</p>',NULL,'filtered_html');
 INSERT INTO "field_data_body" VALUES('node','post',0,4,14,'es',0,'<p>Informe en español.</p>',NULL,'filtered_html');
+CREATE TABLE field_data_comment_body (entity_type TEXT, bundle TEXT, deleted INTEGER, entity_id INTEGER, revision_id INTEGER, language TEXT, delta INTEGER, comment_body_value, comment_body_format);
+INSERT INTO "field_data_comment_body" VALUES('comment','comment_node_post',0,1,1,'und',0,'<p>Saw <em>trilliums</em> on the ridge trail.</p>','filtered_html');
+INSERT INTO "field_data_comment_body" VALUES('comment','comment_node_post',0,2,2,'und',0,'<p>Which trail exactly?</p>','filtered_html');
+INSERT INTO "field_data_comment_body" VALUES('comment','comment_node_post',0,3,3,'und',0,'<p>Buy boots.</p>','filtered_html');
 CREATE TABLE field_data_field_attachment (entity_type TEXT, bundle TEXT, deleted INTEGER, entity_id INTEGER, revision_id INTEGER, language TEXT, delta INTEGER, field_attachment_fid, field_attachment_display, field_attachment_description);
 INSERT INTO "field_data_field_attachment" VALUES('node','post',0,4,14,'und',0,2,1,'Printable trail map');
 CREATE TABLE field_data_field_bio (entity_type TEXT, bundle TEXT, deleted INTEGER, entity_id INTEGER, revision_id INTEGER, language TEXT, delta INTEGER, field_bio_value, field_bio_format);
@@ -51,6 +61,7 @@ INSERT INTO "field_revision_body" VALUES('node','post',0,6,6,'und',0,'<p>Informe
 INSERT INTO "field_revision_body" VALUES('node','page',0,7,7,'und',0,'<p>We collect nothing.</p>',NULL,'filtered_html');
 INSERT INTO "field_revision_body" VALUES('node','post',0,8,8,'und',0,'<p>A short loop through the ferns.</p>',NULL,'filtered_html');
 INSERT INTO "field_revision_body" VALUES('node','post',0,4,4,'und',0,'<p>Early draft.</p>',NULL,'filtered_html');
+CREATE TABLE field_revision_comment_body (entity_type TEXT, bundle TEXT, deleted INTEGER, entity_id INTEGER, revision_id INTEGER, language TEXT, delta INTEGER, comment_body_value, comment_body_format);
 CREATE TABLE field_revision_field_attachment (entity_type TEXT, bundle TEXT, deleted INTEGER, entity_id INTEGER, revision_id INTEGER, language TEXT, delta INTEGER, field_attachment_fid, field_attachment_display, field_attachment_description);
 CREATE TABLE field_revision_field_bio (entity_type TEXT, bundle TEXT, deleted INTEGER, entity_id INTEGER, revision_id INTEGER, language TEXT, delta INTEGER, field_bio_value, field_bio_format);
 CREATE TABLE field_revision_field_contact (entity_type TEXT, bundle TEXT, deleted INTEGER, entity_id INTEGER, revision_id INTEGER, language TEXT, delta INTEGER, field_contact_email);

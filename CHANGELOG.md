@@ -91,6 +91,17 @@ generalized into a format with no Drupal in it.
   Featured images and image blocks resolve through attachments and
   `--uploads-dir`. Filed by permalink with the shared
   `base.AliasPlacement` (moved out of the Drupal exporter).
+- **`attached`** — a bundle's JSON may carry entities that belong to the
+  page without being components, keyed by entity type. First use:
+  **comments**. `drupal-to-toadshade` and `backdrop-to-toadshade` write
+  each page's comments (published or not) into `attached.comment` with
+  `id`, `uuid`, `bundle`, `subject`, `author` (name, account URL, mail,
+  homepage, hostname), dates, `status`, `thread`, `parent`, `order`,
+  `field_name` and `fields` (text as `{value, format, body_html}`).
+  Threading is in named fields, never array position. The Markdown layer
+  gets a "Comments" section (`### C1.`, `#### C1.1.`), the preview a
+  threaded discussion, `toadshade validate` a schema entry plus a warning
+  for a `parent` that names no sibling. `--no-attached` skips them.
 - **`pelican-to-toadshade`** — a Pelican static site's Markdown source
   (`content/` plus `pelicanconf.py`) into bundles, standard library only and
   without importing Pelican. The `Key: value` header, folder-as-category,

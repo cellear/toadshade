@@ -422,3 +422,39 @@ def test_cli_reads_a_sqlite_url(tmp_path, connection, capsys):
         main([str(tmp_path / "x"), "--db", f"sqlite:///{database}", "--entity-types", "paragraph"])
     with pytest.raises(SystemExit):  # no config dir and no config_active table
         main([str(tmp_path / "y"), "--db", f"sqlite:///{database}"])
+
+
+# -- attached comments ------------------------------------------------------
+
+
+def test_comments_come_through_in_the_drupal_record_shape(db):
+    comments = db.comments_for("node", 4)
+    assert [c["id"] for c in comments] == [1, 2, 3]
+    first = comments[0]
+    assert first["entity_type"] == "comment" and first["bundle"] == "comment_node_post"
+    assert first["base"]["entity_type"] == "node" and first["base"]["entity_id"] == 4
+    assert first["base"]["field_name"] == "comment" and "nid" not in first["base"]
+    assert first["uuid"] is None, "Backdrop comments have no uuid"
+    body = next(f for f in first["fields"] if f["name"] == "comment_body")
+    assert body["values"] == [{"value": "<p>Saw <em>trilliums</em> on the ridge trail.</p>",
+                               "format": "filtered_html"}]
+    assert db.comments_for("node", 1) == []
+    assert db.comments_for("taxonomy_term", 1) == []
+
+
+def test_comments_are_attached_to_the_node_bundle(root):
+    bundle = next(b for b in find_bundles(root) if b.data["meta"]["source"] == "backdrop:node/4")
+    comments = bundle.data["attached"]["comment"]
+    assert [(c["id"], c["parent"], c["order"], c["status"]) for c in comments] == [
+        (1, None, 1, 1), (2, 1, 1, 1), (3, None, 2, 0),
+    ]
+    assert comments[0]["bundle"] == "comment_node_post"
+    assert comments[0]["author"] == {"name": "ranger-jo", "uid": "/staff/ranger-jo", "hostname": "192.0.2.10"}
+    assert comments[1]["author"]["mail"] == "visitor@example.net"
+    assert comments[0]["fields"]["comment_body"]["value"] == "Saw *trilliums* on the ridge trail."
+    assert "uuid" not in comments[0]
+    assert "## Comments" in bundle.md_path.read_text() and "#### C1.1. Re: Lovely report" in bundle.md_path.read_text()
+    assert validate_bundle(bundle).ok
+    # Nodes without comments carry no attached key.
+    other = next(b for b in find_bundles(root) if b.data["meta"]["source"] == "backdrop:node/1")
+    assert "attached" not in other.data

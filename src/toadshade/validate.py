@@ -64,6 +64,7 @@ def validate_bundle(bundle: Bundle) -> Report:
     _check_alias(data, report)
     _check_ids(bundle, report)
     _check_assets(bundle, report)
+    _check_attached(data, report)
     _check_markdown_join(bundle, report)
 
     return report
@@ -167,6 +168,34 @@ def _check_assets(bundle: Bundle, report: Report) -> None:
             continue
         if resolved.suffix.lower() in IMAGE_SUFFIXES and not ref.get("alt", "").strip():
             report.warn(f"{where}: image {path!r} has no alt text")
+
+
+def _check_attached(data: dict, report: Report) -> None:
+    """`attached` holds entities that belong to the page, keyed by entity
+    type. Threading is in named fields, so a `parent` that names no sibling
+    is a thread with a hole in it: a warning, since the page still imports."""
+    attached = data.get("attached")
+    if not isinstance(attached, dict):
+        return
+    for entity_type, items in attached.items():
+        if not isinstance(items, list):
+            report.error(f"attached.{entity_type} must be a list")
+            continue
+        ids = [item.get("id") for item in items if isinstance(item, dict)]
+        seen = set()
+        for item_id in ids:
+            if item_id in seen:
+                report.error(f"attached.{entity_type}: duplicate id {item_id!r}")
+            seen.add(item_id)
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            parent = item.get("parent")
+            if parent is not None and parent not in seen:
+                report.warn(
+                    f"attached.{entity_type} {item.get('id')!r}: parent {parent!r} "
+                    f"is not among its siblings"
+                )
 
 
 def _check_markdown_join(bundle: Bundle, report: Report) -> None:
