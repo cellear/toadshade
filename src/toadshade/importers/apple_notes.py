@@ -43,7 +43,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Iterable, Iterator
 
-from .base import BundleDraft, Exporter, slugify  # noqa: F401 - slugify re-exported
+from .base import BundleDraft, Exporter, add_layout_argument, command_line, slugify  # noqa: F401 - slugify re-exported
 
 # --------------------------------------------------------------------------
 # 1. Parsing a note's HTML body into components
@@ -392,14 +392,15 @@ def note_markdown(title: str, alias: str, components: list, meta: dict) -> str:
 
 
 class AppleNotesToToadshade(Exporter):
-    """One Apple Note, one bundle, filed under notes/<year>/<slug>/."""
+    """One Apple Note, one bundle: `content/page/<slug>/` by default, or
+    `notes/<year>/<slug>/` mirroring the alias with `--layout url`."""
 
     name = "apple-notes-to-toadshade"
+    system = "apple-notes"
 
-    def __init__(self, source, content_root, stop_after=None):
-        super().__init__(source, content_root)
+    def __init__(self, source, root, stop_after=None, layout="type"):
+        super().__init__(source, root, layout)
         self.stop_after = stop_after
-        self._slugs_seen: set = set()
 
     # -- fetch: borrowed wholesale ---------------------------------------
 
@@ -436,7 +437,9 @@ class AppleNotesToToadshade(Exporter):
         title = (note.get("title") or "").strip() or "Untitled note"
         year = note_year(note)
 
-        slug = self._unique_slug(slugify(title), year)
+        # Two notes titled 'Ideas' must not become one bundle: the placement
+        # adds -2, -3 within a folder, and the alias follows the final slug.
+        directory, slug = self.place(f"/notes/{year}/{slugify(title)}", type="page")
         assets: dict = {}
         components = blocks_to_components(parse_body(note.get("body", "")), assets)
 
@@ -450,21 +453,26 @@ class AppleNotesToToadshade(Exporter):
             slug=slug,
             title=title,
             alias=alias,
+            type="page",
             components=components,
             assets=assets,
             meta=meta,
             markdown=note_markdown(title, alias, components, meta),
-            directory=f"notes/{year}",
+            directory=directory,
         )
 
-    def _unique_slug(self, slug: str, year: str) -> str:
-        """Two notes titled 'Ideas' must not become one bundle."""
-        candidate, n = slug, 2
-        while (year, candidate) in self._slugs_seen:
-            candidate = f"{slug}-{n}"
-            n += 1
-        self._slugs_seen.add((year, candidate))
-        return candidate
+    def source_info(self) -> dict:
+        return {"version": None, "name": "Apple Notes", "url": None}
+
+    def snapshot_info(self) -> dict:
+        if self.source == "live":
+            return {"taken": None, "description": "Apple Notes read live through apple-notes-to-sqlite"}
+        if str(self.source) == "-":
+            return {"taken": None, "description": "apple-notes-to-sqlite --dump, read from stdin"}
+        return super().snapshot_info()
+
+    def flags(self) -> dict:
+        return {"stop_after": self.stop_after}
 
 
 def _read_jsonl(path) -> Iterator[dict]:
@@ -494,12 +502,14 @@ def main(argv=None) -> int:
             "apple-notes-to-sqlite --dump | apple-notes-to-toadshade content/ -"
         ),
     )
-    parser.add_argument("content_root", help="directory to write bundles into")
+    parser.add_argument("root", metavar="ROOT",
+                        help="the tree root: bundles go under ROOT/content/, the manifest at ROOT/toadshade.json")
     parser.add_argument(
         "source", nargs="?", default="live",
         help="newline-delimited JSON from `apple-notes-to-sqlite --dump` "
              "('-' for stdin). Omit to read Apple Notes directly.",
     )
+    add_layout_argument(parser)
     parser.add_argument("--stop-after", type=int, help="stop after this many notes")
     parser.add_argument("--no-render", action="store_true",
                         help="skip writing the {slug}.html previews")
@@ -507,16 +517,19 @@ def main(argv=None) -> int:
 
     exporter = AppleNotesToToadshade(
         source=args.source,
-        content_root=args.content_root,
+        root=args.root,
         stop_after=args.stop_after,
+        layout=args.layout,
     )
+    exporter.command = command_line(parser.prog, argv)
 
     count = 0
     for path in exporter.export(render=not args.no_render):
         print(path)
         count += 1
 
-    print(f"\n{count} bundle(s) written to {Path(args.content_root)}", file=sys.stderr)
+    print(f"\n{count} bundle(s) written to {exporter.content_root}; "
+          f"manifest at {exporter.root / 'toadshade.json'}", file=sys.stderr)
     return 0
 
 

@@ -39,7 +39,7 @@ from urllib.parse import unquote, urlparse
 from xml.etree.ElementTree import iterparse
 
 from .. import __version__
-from .base import AliasPlacement, BundleDraft, Exporter, slugify
+from .base import BundleDraft, Exporter, add_layout_argument, command_line, slugify, type_slug
 from .drupal import _inside, drupal_markdown, html_to_markdown, php_unserialize
 
 # --------------------------------------------------------------------------
@@ -561,6 +561,8 @@ class _WordPressBundleBuilder:
                 }
             else:
                 props["featured_image_url"] = (attachment or {}).get("url") or f"attachment:{thumbnail}"
+                self.exporter.gaps.add("unresolved-asset", "featured_image",
+                                       note="attachment file not found under --uploads-dir; written as featured_image_url")
         return {"id": self.next_id(), "type": slugify(item.get("post_type") or "post", "post"),
                 "props": props}
 
@@ -633,6 +635,8 @@ class _WordPressBundleBuilder:
                     props["background_image"] = {"$asset": asset, "alt": ""}
                 else:
                     props["background_image_url"] = url.split("?")[0]
+                    self.exporter.gaps.add("unresolved-asset", "background_image",
+                                           note="file not found under --uploads-dir; written as background_image_url")
                 break
         if name in ("caption", "wp_caption") and isinstance(props.get("id"), str):
             resolved = self.image_attr(props["id"])     # `id="attachment_4440"`
@@ -757,6 +761,8 @@ class _WordPressBundleBuilder:
             props["image"] = ref
         else:
             props["image_url"] = img.get("src") or (attachment or {}).get("url") or f"attachment:{attachment_id}"
+            self.exporter.gaps.add("unresolved-asset", "image",
+                                   note="file not found under --uploads-dir; written as image_url")
             if alt:
                 props["alt"] = alt
             if caption:
@@ -798,13 +804,18 @@ def _int(value):
 
 
 class WordPressToToadshade(Exporter):
-    """One post, page, or custom post type item, one bundle, filed by permalink."""
+    """One post, page, or custom post type item, one bundle, filed by post
+    type (or by permalink with `--layout url`)."""
 
     name = "wordpress-to-toadshade"
+    system = "wordpress"
 
-    def __init__(self, source, content_root, uploads_dir=None, post_types=None,
-                 sections=None, stop_after=None, front_page=None, ids=None, skip_postmeta=None):
-        super().__init__(source, content_root)
+    def __init__(self, source, root, uploads_dir=None, post_types=None,
+                 sections=None, stop_after=None, front_page=None, ids=None, skip_postmeta=None,
+                 layout="type"):
+        super().__init__(source, root, layout)
+        #: Comments the WXR carries that this exporter does not read.
+        self.comments_seen = 0
         #: Postmeta key prefixes left out of `meta.postmeta`, for a theme or
         #: plugin that wrote dozens of settings keys per page (`ut_`, `_wpb_`).
         self.skip_postmeta = tuple(p for p in (skip_postmeta or []) if p)
@@ -819,7 +830,6 @@ class WordPressToToadshade(Exporter):
         #: alias becomes `/` and its bundle is filed at `home/`.
         self.front_page = int(front_page) if front_page else None
         self._index = None
-        self._placement = None
 
     # -- fetch ------------------------------------------------------------
 
@@ -877,7 +887,10 @@ class WordPressToToadshade(Exporter):
 
         alias = self.alias_for(item)
         post_type = item.get("post_type") or "post"
-        directory, slug = self.placement.place(unquote(alias), "", post_type)
+        bundle_type = type_slug(post_type, "post")
+        directory, slug = self.place(unquote(alias), "", post_type, type=bundle_type)
+        parent, order = self.hierarchy(item)
+        self.comments_seen += int(item.get("comment_count") or 0)
 
         site = self.wxr.site
         author = site["authors"].get(item.get("creator") or "", {})
@@ -914,13 +927,33 @@ class WordPressToToadshade(Exporter):
             slug=slug,
             title=item.get("title") or f"{post_type} {item.get('post_id')}",
             alias=alias,
+            type=bundle_type,
             components=components,
             assets=builder.assets,
             meta=meta,
             directory=directory,
+            parent=parent,
+            order=order,
         )
         draft.markdown = drupal_markdown(draft)
         return draft
+
+    def hierarchy(self, item: dict) -> tuple:
+        """(`parent`, `order`): the parent item's alias when `post_parent`
+        names an item this export has, and `menu_order` for a hierarchical
+        type. WordPress stores `menu_order` for every item but only pages (and
+        items with a parent or a non-zero value) mean anything by it."""
+        items = self.index()["items"]
+        parent = None
+        parent_id = item.get("post_parent") or 0
+        if parent_id and parent_id in items and items[parent_id]["wanted"]:
+            parent = self.alias_for({**items[parent_id], "post_id": parent_id})
+        menu_order = item.get("menu_order")
+        order = None
+        if menu_order not in (None, "") and (
+                item.get("post_type") == "page" or parent is not None or int(menu_order) != 0):
+            order = int(menu_order)
+        return parent, order
 
     def alias_for(self, item: dict) -> str:
         """The permalink's path, relative to the blog's own base path.
@@ -958,16 +991,55 @@ class WordPressToToadshade(Exporter):
             return "/" + "/".join(names)
         return f"/{slugify(item.get('post_type') or 'post', 'post')}/{item.get('post_id')}"
 
-    @property
-    def placement(self) -> AliasPlacement:
-        if self._placement is None:
-            def paths():
-                items = self.index()["items"]
-                wanted = [{"post_id": i, **summary} for i, summary in items.items() if summary["wanted"]]
-                aliases = [unquote(self.alias_for(summary)) for summary in wanted]
-                return aliases + [f"/{slugify(s['post_type'] or 'post', 'post')}/0" for s in wanted]
-            self._placement = AliasPlacement(paths, self.sections)
-        return self._placement
+    def placement_paths(self) -> list:
+        items = self.index()["items"]
+        wanted = [{"post_id": i, **summary} for i, summary in items.items() if summary["wanted"]]
+        aliases = [unquote(self.alias_for(summary)) for summary in wanted]
+        return aliases + [f"/{slugify(s['post_type'] or 'post', 'post')}/0" for s in wanted]
+
+    # -- the tree: manifest ----------------------------------------------
+
+    def source_info(self) -> dict:
+        site = self.wxr.site
+        return {
+            "version": site.get("generator") or None,
+            "name": site.get("title") or None,
+            "url": site.get("base_blog_url") or site.get("base_site_url") or site.get("link") or None,
+        }
+
+    def snapshot_info(self) -> dict:
+        info = super().snapshot_info()
+        exported = self.wxr.site.get("pubDate")
+        if exported:
+            info["description"] = f"WXR export dated {exported}" + (
+                f"; {info['description']}" if info.get("description") else "")
+        return info
+
+    def flags(self) -> dict:
+        return {
+            "post_types": sorted(self.post_types) if self.post_types else None,
+            "sections": self.sections or None,
+            "ids": sorted(self.ids) if self.ids else None,
+            "front_page": self.front_page,
+            "skip_postmeta": list(self.skip_postmeta) or None,
+            "uploads_dir": self.uploads_dir is not None,
+            "stop_after": self.stop_after,
+        }
+
+    def finish(self) -> dict:
+        counts: dict = {}
+        for summary in self.index()["items"].values():
+            if summary["post_type"] in INTERNAL_TYPES:
+                counts[summary["post_type"]] = counts.get(summary["post_type"], 0) + 1
+        for post_type, count in sorted(counts.items()):
+            note = "WordPress internal type; not a page"
+            if post_type == "attachment":
+                note = "read for file lookups; attachments become assets of the pages that use them"
+            self.gaps.add("entity-type-skipped", post_type, count=count, note=note)
+        if self.comments_seen:
+            self.gaps.add("not-exported", "comment", count=self.comments_seen,
+                          note="wp:comment elements are not read; counts are in meta.comment_count")
+        return super().finish()
 
     def term_url(self, taxonomy: str, slug: str):
         """Default WordPress archive URL for a category or tag, else None."""
@@ -1015,8 +1087,10 @@ def main(argv=None) -> int:
         prog="wordpress-to-toadshade",
         description="Export a WordPress WXR file (Tools → Export) to Toadshade page bundles.",
     )
-    parser.add_argument("content_root", help="directory to write bundles into")
+    parser.add_argument("root", metavar="ROOT",
+                        help="the tree root: bundles go under ROOT/content/, the manifest at ROOT/toadshade.json")
     parser.add_argument("wxr_file", help="the WordPress export (.xml)")
+    add_layout_argument(parser)
     parser.add_argument("--uploads-dir", help="the site's wp-content/uploads directory")
     parser.add_argument("--sections",
                         help="post_type=folder pairs for items whose permalink has no hierarchy, "
@@ -1041,7 +1115,8 @@ def main(argv=None) -> int:
 
     exporter = WordPressToToadshade(
         source=args.wxr_file,
-        content_root=args.content_root,
+        root=args.root,
+        layout=args.layout,
         uploads_dir=args.uploads_dir,
         post_types=[t.strip() for t in args.post_types.split(",") if t.strip()] if args.post_types else None,
         sections=dict(
@@ -1052,13 +1127,15 @@ def main(argv=None) -> int:
         ids=[i.strip() for i in args.ids.split(",") if i.strip()] if args.ids else None,
         skip_postmeta=[p.strip() for p in (args.skip_postmeta or "").split(",") if p.strip()],
     )
+    exporter.command = command_line(parser.prog, argv)
 
     count = 0
     for path in exporter.export(render=not args.no_render):
         print(path)
         count += 1
 
-    print(f"\n{count} bundle(s) written to {Path(args.content_root)}", file=sys.stderr)
+    print(f"\n{count} bundle(s) written to {exporter.content_root}; "
+          f"manifest at {exporter.root / 'toadshade.json'}", file=sys.stderr)
     return 0
 
 

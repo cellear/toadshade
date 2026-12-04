@@ -2,10 +2,13 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/cellear/toadshade/schema/bundle.schema.json",
   "title": "Toadshade bundle",
-  "description": "The machine layer of a Toadshade page bundle: {slug}.json",
+  "description": "The machine layer of a Toadshade page bundle: {slug}.json (format 0.2; 0.1 bundles remain valid)",
   "type": "object",
   "required": ["toadshade", "slug", "title", "alias", "components"],
   "additionalProperties": false,
+  "if": { "properties": { "toadshade": { "const": "0.1" } } },
+  "then": {},
+  "else": { "required": ["type"] },
   "properties": {
     "toadshade": {
       "description": "Format version.",
@@ -17,6 +20,12 @@
       "type": "string",
       "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
     },
+    "type": {
+      "description": "The page's content type: a stable machine name (SPEC section 3, Vocabulary). Required for 0.2 bundles; hand-written bundles use \"page\". In the type-first layout this is also the folder under content/.",
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[a-z0-9_]+(-[a-z0-9_]+)*$"
+    },
     "title": {
       "description": "The page's human title.",
       "type": "string",
@@ -26,6 +35,15 @@
       "description": "Root-relative URL path. The page's real identity.",
       "type": "string",
       "pattern": "^/([^\\s/]+(/[^\\s/]+)*)?$"
+    },
+    "parent": {
+      "description": "The alias of the page this one sits under in the site's hierarchy, when the source has one. Absent when the page has no parent.",
+      "type": ["string", "null"],
+      "pattern": "^/([^\\s/]+(/[^\\s/]+)*)?$"
+    },
+    "order": {
+      "description": "Position among the pages that share this page's parent, lowest first. Absent when the source has no notion of sibling order.",
+      "type": ["integer", "null"]
     },
     "meta": {
       "description": "Free-form provenance. Never interpreted by importers.",
@@ -93,9 +111,26 @@
       "anyOf": [
         { "type": ["string", "number", "boolean", "null"] },
         { "$ref": "#/$defs/asset" },
+        { "$ref": "#/$defs/raw" },
         { "type": "array", "items": { "$ref": "#/$defs/propValue" } },
         { "type": "object" }
       ]
+    },
+    "raw": {
+      "description": "A field an exporter had no rule for, passed through with the source's type name and every stored column of every value (SPEC section 3, Raw passthrough).",
+      "type": "object",
+      "required": ["$raw"],
+      "additionalProperties": false,
+      "properties": {
+        "$raw": {
+          "type": "object",
+          "required": ["type", "values"],
+          "properties": {
+            "type": { "type": "string", "minLength": 1 },
+            "values": { "type": "array" }
+          }
+        }
+      }
     },
     "asset": {
       "description": "A reference to a file inside the bundle's assets/ directory.",

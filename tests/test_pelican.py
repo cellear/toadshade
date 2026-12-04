@@ -40,9 +40,10 @@ except ImportError:
 
 @pytest.fixture
 def root(tmp_path):
-    content = tmp_path / "content"
-    list(PelicanToToadshade(SITE, content, git=False).export())
-    return content
+    """The content root of a URL-layout export; see test_drupal.py."""
+    tree = tmp_path / "tree"
+    list(PelicanToToadshade(SITE, tree, git=False, layout="url").export())
+    return tree / "content"
 
 
 def bundle(root, relative) -> dict:
@@ -173,8 +174,9 @@ def test_tree_follows_pelican_urls(root):
 
 
 def test_sections_file_flat_pages(tmp_path):
-    root = tmp_path / "content"
-    list(PelicanToToadshade(SITE, root, sections={"page": "pages"}, git=False).export(render=False))
+    root = tmp_path / "tree" / "content"
+    list(PelicanToToadshade(SITE, tmp_path / "tree", sections={"page": "pages"}, git=False,
+                            layout="url").export(render=False))
     assert (root / "pages/about/about.json").exists()
     assert bundle(root, "pages/about")["alias"] == "/about"
 
@@ -283,8 +285,8 @@ def test_a_site_without_pelicanconf_uses_pelicans_defaults(tmp_path):
     (site / "content").mkdir(parents=True)
     (site / "content" / "hello.md").write_text("Title: Hello World\nDate: 2026-05-01\n\nHi.\n")
     root = tmp_path / "out"
-    list(PelicanToToadshade(site, root, git=False).export(render=False))
-    data = bundle(root, "hello-world")
+    list(PelicanToToadshade(site, root, git=False, layout="url").export(render=False))
+    data = bundle(root, "content/hello-world")
     assert data["alias"] == "/hello-world.html", "ARTICLE_URL default is {slug}.html"
     assert data["components"][0]["props"]["category"] == "misc → /category/misc.html"
 
@@ -303,8 +305,9 @@ def test_component_ids_are_unique_per_bundle(root):
 
 
 def test_cli(tmp_path, capsys):
-    root = tmp_path / "content"
-    assert main([str(root), str(SITE), "--kinds", "article", "--no-render", "--no-git"]) == 0
+    root = tmp_path / "tree" / "content"
+    assert main([str(tmp_path / "tree"), str(SITE), "--kinds", "article", "--layout", "url",
+                 "--no-render", "--no-git"]) == 0
     assert len(list(find_bundles(root))) == 3
     assert (root / "notes/spring-bloom/spring-bloom.json").exists()
     assert "skipped (not Markdown): notes/old-post.rst" in capsys.readouterr().err

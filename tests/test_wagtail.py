@@ -40,9 +40,10 @@ def connection():
 
 @pytest.fixture
 def root(tmp_path, connection):
-    content = tmp_path / "content"
-    list(WagtailToToadshade(connection, content, media_dir=MEDIA).export())
-    return content
+    """The content root of a URL-layout export; see test_drupal.py."""
+    tree = tmp_path / "tree"
+    list(WagtailToToadshade(connection, tree, media_dir=MEDIA, layout="url").export())
+    return tree / "content"
 
 
 def bundle(root, relative) -> dict:
@@ -273,8 +274,8 @@ def test_options(tmp_path, connection):
                                   types={"articlepage": "note"}, include_unpublished=True, stop_after=2)
     written = list(exporter.export(render=False))
     assert len(written) == 2
-    data = bundle(content, "notes/first-walk")
-    assert data["components"][0]["type"] == "note"
+    data = bundle(content, "content/note/first-walk")   # type-first: the --types name is the folder
+    assert data["components"][0]["type"] == "note" and data["type"] == "note"
 
 
 def test_default_type():
@@ -289,9 +290,10 @@ def test_cli_reads_a_sqlite_url(tmp_path, connection, capsys):
     disk = sqlite3.connect(database)
     disk.executescript("\n".join(connection.iterdump()))
     disk.close()
-    root = tmp_path / "content"
-    assert main([str(root), "--db", f"sqlite:///{database}", "--media-dir", str(MEDIA),
-                 "--types", "sectionpage=section-index,plainpage=standard-page", "--no-render"]) == 0
+    root = tmp_path / "tree" / "content"
+    assert main([str(tmp_path / "tree"), "--db", f"sqlite:///{database}", "--media-dir", str(MEDIA),
+                 "--types", "sectionpage=section-index,plainpage=standard-page", "--layout", "url",
+                 "--no-render"]) == 0
     assert "5 bundle(s)" in capsys.readouterr().err
     assert bundle(root, "notes/notes")["components"][0]["type"] == "section-index"
     assert not (root / "home/home.html").exists()
@@ -388,7 +390,15 @@ def test_cli_writes_sidecars(tmp_path, connection, capsys):
     disk = sqlite3.connect(database)
     disk.executescript("\n".join(connection.iterdump()))
     disk.close()
-    assert main([str(tmp_path / "content"), "--db", f"sqlite:///{database}", "--media-dir", str(MEDIA),
+    assert main([str(tmp_path / "tree"), "--db", f"sqlite:///{database}", "--media-dir", str(MEDIA),
                  "--site-dir", str(tmp_path / "_site"), "--no-render"]) == 0
     assert (tmp_path / "_site/site.json").exists() and (tmp_path / "_site/images/spare.png").exists()
     assert "revisions/" in capsys.readouterr().err
+
+    # Without a DIR the sidecars go into the tree's own _site/ and the
+    # manifest lists them.
+    assert main([str(tmp_path / "tree2"), "--db", f"sqlite:///{database}", "--media-dir", str(MEDIA),
+                 "--site-dir", "--no-render"]) == 0
+    assert (tmp_path / "tree2/_site/site.json").exists()
+    manifest = json.loads((tmp_path / "tree2/toadshade.json").read_text())
+    assert "_site/site.json" in manifest["site"]["other"]

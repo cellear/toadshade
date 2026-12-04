@@ -136,7 +136,7 @@ def test_note_year_handles_bad_dates():
 
 
 def test_export_writes_valid_bundles(tmp_path):
-    exporter = AppleNotesToToadshade(source=FIXTURE, content_root=tmp_path)
+    exporter = AppleNotesToToadshade(source=FIXTURE, root=tmp_path)
     written = list(exporter.export())
     assert len(written) == 4
 
@@ -150,27 +150,35 @@ def test_export_writes_valid_bundles(tmp_path):
 
 
 def test_tree_mirrors_the_url_tree(tmp_path):
-    list(AppleNotesToToadshade(source=FIXTURE, content_root=tmp_path).export(render=False))
+    list(AppleNotesToToadshade(source=FIXTURE, root=tmp_path, layout="url").export(render=False))
     for bundle in find_bundles(tmp_path):
-        relative = bundle.path.relative_to(tmp_path).as_posix()
+        relative = bundle.path.relative_to(tmp_path / "content").as_posix()
         assert bundle.data["alias"] == "/" + relative
 
 
+def test_type_first_layout_files_notes_as_pages(tmp_path):
+    list(AppleNotesToToadshade(source=FIXTURE, root=tmp_path).export(render=False))
+    for bundle in find_bundles(tmp_path):
+        assert bundle.path.parent == tmp_path / "content" / "page"
+        assert bundle.data["type"] == "page"
+        assert bundle.data["alias"].endswith("/" + bundle.slug)
+
+
 def test_duplicate_titles_get_distinct_bundles(tmp_path):
-    list(AppleNotesToToadshade(source=FIXTURE, content_root=tmp_path).export(render=False))
+    list(AppleNotesToToadshade(source=FIXTURE, root=tmp_path).export(render=False))
     slugs = sorted(b.slug for b in find_bundles(tmp_path))
     assert "trail-notes" in slugs and "trail-notes-2" in slugs
 
 
 def test_untitled_note_is_titled_and_filed_by_its_own_year(tmp_path):
-    list(AppleNotesToToadshade(source=FIXTURE, content_root=tmp_path).export(render=False))
+    list(AppleNotesToToadshade(source=FIXTURE, root=tmp_path).export(render=False))
     by_alias = {b.data["alias"]: b for b in find_bundles(tmp_path)}
     untitled = next(b for a, b in by_alias.items() if a.startswith("/notes/2025/"))
     assert untitled.data["title"] == "Untitled note"
 
 
 def test_provenance_is_recorded(tmp_path):
-    list(AppleNotesToToadshade(source=FIXTURE, content_root=tmp_path).export(render=False))
+    list(AppleNotesToToadshade(source=FIXTURE, root=tmp_path).export(render=False))
     for bundle in find_bundles(tmp_path):
         meta = bundle.data["meta"]
         assert meta["source"].startswith("apple-notes:x-coredata://")
@@ -178,12 +186,12 @@ def test_provenance_is_recorded(tmp_path):
 
 
 def test_stop_after(tmp_path):
-    exporter = AppleNotesToToadshade(source=FIXTURE, content_root=tmp_path, stop_after=2)
+    exporter = AppleNotesToToadshade(source=FIXTURE, root=tmp_path, stop_after=2)
     assert len(list(exporter.export(render=False))) == 2
 
 
 def test_asset_bytes_land_on_disk(tmp_path):
-    list(AppleNotesToToadshade(source=FIXTURE, content_root=tmp_path).export(render=False))
+    list(AppleNotesToToadshade(source=FIXTURE, root=tmp_path).export(render=False))
     pngs = list(tmp_path.rglob("assets/*.png"))
     assert len(pngs) == 1
     assert pngs[0].read_bytes().startswith(b"\x89PNG")

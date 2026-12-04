@@ -46,7 +46,7 @@ from typing import Iterator
 from urllib.parse import urlparse
 
 from .. import __version__
-from .base import AliasPlacement, BundleDraft, Exporter, slugify
+from .base import BundleDraft, Exporter, add_layout_argument, command_line, slugify, type_slug
 from .drupal import _inside, drupal_markdown
 
 # --------------------------------------------------------------------------
@@ -678,19 +678,20 @@ def placement_path(alias: str) -> str:
 
 
 class PelicanToToadshade(Exporter):
-    """One article or page, one bundle, filed by its Pelican URL."""
+    """One article or page, one bundle, filed by kind (or by its Pelican URL
+    with `--layout url`)."""
 
     name = "pelican-to-toadshade"
+    system = "pelican"
 
-    def __init__(self, source, content_root, settings="pelicanconf.py", kinds=None,
-                 sections=None, stop_after=None, git=True):
-        super().__init__(source, content_root)
+    def __init__(self, source, root, settings="pelicanconf.py", kinds=None,
+                 sections=None, stop_after=None, git=True, layout="type"):
+        super().__init__(source, root, layout)
         self.site = source if isinstance(source, PelicanSite) else PelicanSite(source, settings)
         self.kinds = set(kinds) if kinds else None
         self.sections = dict(sections or {})
         self.stop_after = stop_after
         self.git = git
-        self._placement = None
         self._aliases = None
 
     # -- fetch ------------------------------------------------------------
@@ -714,7 +715,8 @@ class PelicanToToadshade(Exporter):
         builder = _PelicanBundleBuilder(self, record)
         component = builder.build()
         alias = alias_from_url(record["url"])
-        directory, slug = self.placement.place(placement_path(alias), "", record["kind"])
+        bundle_type = type_slug(record["kind"], "page")
+        directory, slug = self.place(placement_path(alias), "", record["kind"], type=bundle_type)
         metadata = record["metadata"]
         settings = self.site.settings
 
@@ -742,6 +744,7 @@ class PelicanToToadshade(Exporter):
             slug=slug,
             title=str(metadata.get("title") or record["path"].stem),
             alias=alias,
+            type=bundle_type,
             components=[component],
             assets=builder.assets,
             meta=meta,
@@ -750,14 +753,37 @@ class PelicanToToadshade(Exporter):
         draft.markdown = drupal_markdown(draft)
         return draft
 
-    @property
-    def placement(self) -> AliasPlacement:
-        if self._placement is None:
-            def paths():
-                return [placement_path(alias_from_url(r["url"])) for r in self.site.records()
-                        if self.wanted(r)]
-            self._placement = AliasPlacement(paths, self.sections)
-        return self._placement
+    def placement_paths(self) -> list:
+        return [placement_path(alias_from_url(r["url"])) for r in self.site.records() if self.wanted(r)]
+
+    # -- the tree: manifest ----------------------------------------------
+
+    def source_info(self) -> dict:
+        settings = self.site.settings
+        return {"version": None, "name": settings.get("SITENAME") or None,
+                "url": settings.get("SITEURL") or None}
+
+    def snapshot_info(self) -> dict:
+        return {"taken": None, "description": f"Pelican source tree {self.site.site_dir}, read as it was on disk"}
+
+    def flags(self) -> dict:
+        return {
+            "kinds": sorted(self.kinds) if self.kinds else None,
+            "sections": self.sections or None,
+            "settings": self.site.settings_path.name if self.site.settings_path else None,
+            "git": self.git,
+            "stop_after": self.stop_after,
+        }
+
+    def finish(self) -> dict:
+        by_suffix: dict = {}
+        for skipped in self.site.skipped:
+            suffix = Path(skipped).suffix.lstrip(".") or "file"
+            by_suffix[suffix] = by_suffix.get(suffix, 0) + 1
+        for suffix, count in sorted(by_suffix.items()):
+            self.gaps.add("not-exported", f"{suffix} content files", count=count,
+                          note="only Markdown content files are read")
+        return super().finish()
 
     def alias_for_path(self, path: Path):
         """The alias of another content file, for `{filename}` links."""
@@ -776,8 +802,10 @@ def main(argv=None) -> int:
         prog="pelican-to-toadshade",
         description="Export a Pelican site's Markdown articles and pages to Toadshade page bundles.",
     )
-    parser.add_argument("content_root", help="directory to write bundles into")
+    parser.add_argument("root", metavar="ROOT",
+                        help="the tree root: bundles go under ROOT/content/, the manifest at ROOT/toadshade.json")
     parser.add_argument("site_dir", help="the Pelican project (holds pelicanconf.py and content/)")
+    add_layout_argument(parser)
     parser.add_argument("--settings", default="pelicanconf.py",
                         help="settings file, relative to the site (default pelicanconf.py; "
                              "Pelican's defaults are used when it is absent)")
@@ -802,7 +830,8 @@ def main(argv=None) -> int:
 
     exporter = PelicanToToadshade(
         source=site,
-        content_root=args.content_root,
+        root=args.root,
+        layout=args.layout,
         kinds=[k.strip() for k in args.kinds.split(",") if k.strip()] if args.kinds else None,
         sections=dict(
             pair.strip().split("=", 1) for pair in (args.sections or "").split(",") if "=" in pair
@@ -810,6 +839,7 @@ def main(argv=None) -> int:
         stop_after=args.stop_after,
         git=not args.no_git,
     )
+    exporter.command = command_line(parser.prog, argv)
 
     count = 0
     for path in exporter.export(render=not args.no_render):
@@ -818,7 +848,8 @@ def main(argv=None) -> int:
 
     for skipped in site.skipped:
         print(f"skipped (not Markdown): {skipped}", file=sys.stderr)
-    print(f"\n{count} bundle(s) written to {Path(args.content_root)}", file=sys.stderr)
+    print(f"\n{count} bundle(s) written to {exporter.content_root}; "
+          f"manifest at {exporter.root / 'toadshade.json'}", file=sys.stderr)
     return 0
 
 

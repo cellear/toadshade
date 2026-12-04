@@ -41,9 +41,12 @@ def connection():
 
 @pytest.fixture
 def root(tmp_path, connection):
-    content = tmp_path / "content"
-    list(DrupalToToadshade(connection, content, files_dir=FILES).export())
-    return content
+    """The content root of a URL-layout export (the 0.1 placement the path
+    assertions below were written against). Type-first, the default, is
+    covered in test_tree.py."""
+    tree = tmp_path / "tree"
+    list(DrupalToToadshade(connection, tree, files_dir=FILES, layout="url").export())
+    return tree / "content"
 
 
 def walk(component):
@@ -360,8 +363,8 @@ def test_user_data_is_kept_in_meta(root, tmp_path, connection):
 
     with_secrets = tmp_path / "secrets"
     list(DrupalToToadshade(connection, with_secrets, entity_types=["user"],
-                           include_secrets=True).export(render=False))
-    admin = Bundle.load(with_secrets / "user/1").data
+                           include_secrets=True, layout="url").export(render=False))
+    admin = Bundle.load(with_secrets / "content/user/1").data
     assert admin["meta"]["mail"] == "admin@example.com"
     assert admin["meta"]["pass"].startswith("$2y$")
     ranger = Bundle.load(root / "staff/ranger-jo").data
@@ -378,8 +381,9 @@ def test_drupal_bookkeeping_goes_to_meta_not_the_page(root):
 
 
 def test_sections_file_flat_urls_under_a_folder(tmp_path, connection):
-    root = tmp_path / "content"
-    exporter = DrupalToToadshade(connection, root, files_dir=FILES, sections={"page": "pages"})
+    root = tmp_path / "tree" / "content"
+    exporter = DrupalToToadshade(connection, tmp_path / "tree", files_dir=FILES,
+                                 sections={"page": "pages"}, layout="url")
     list(exporter.export(render=False))
     placed = {b.path.relative_to(root).as_posix() for b in find_bundles(root)}
     assert "pages/privacy-policy" in placed               # one-segment alias: moved
@@ -422,8 +426,8 @@ def test_filters_and_stop_after(tmp_path, connection):
 
 
 def test_without_files_dir_nothing_dangles(tmp_path, connection):
-    root = tmp_path / "content"
-    list(DrupalToToadshade(connection, root).export(render=False))
+    root = tmp_path / "tree" / "content"
+    list(DrupalToToadshade(connection, tmp_path / "tree", layout="url").export(render=False))
     for bundle in find_bundles(root):
         assert validate_bundle(bundle).ok
     image = page(root, "news/spring-bloom-report")["slots"]["field_image"][0]["props"]
@@ -436,9 +440,9 @@ def test_cli_reads_a_sqlite_url(tmp_path, connection, capsys):
     connection.backup(disk)
     disk.close()
 
-    root = tmp_path / "content"
-    assert main([str(root), "--db", f"sqlite:///{database}", "--files-dir", str(FILES),
-                 "--sections", "page=pages", "--no-render"]) == 0
+    root = tmp_path / "tree" / "content"
+    assert main([str(tmp_path / "tree"), "--db", f"sqlite:///{database}", "--files-dir", str(FILES),
+                 "--sections", "page=pages", "--layout", "url", "--no-render"]) == 0
     assert len(list(find_bundles(root))) == 12
     assert (root / "pages/privacy-policy/privacy-policy.json").exists()
 
@@ -544,9 +548,9 @@ def test_comments_in_the_html_preview(root):
 
 def test_attached_can_be_switched_off(tmp_path, connection, capsys):
     root = tmp_path / "off"
-    exporter = DrupalToToadshade(connection, root, files_dir=FILES, attached=False)
+    exporter = DrupalToToadshade(connection, root, files_dir=FILES, attached=False, layout="url")
     list(exporter.export(render=False))
-    assert "attached" not in Bundle.load(root / "news/spring-bloom-report").data
+    assert "attached" not in Bundle.load(root / "content/news/spring-bloom-report").data
     assert exporter.attached_count == 0
 
     database = tmp_path / "site.db"
@@ -556,6 +560,6 @@ def test_attached_can_be_switched_off(tmp_path, connection, capsys):
     assert main([str(tmp_path / "cli"), "--db", f"sqlite:///{database}", "--no-render"]) == 0
     assert "4 attached comment(s)" in capsys.readouterr().err
     assert main([str(tmp_path / "cli2"), "--db", f"sqlite:///{database}", "--no-render",
-                 "--no-attached"]) == 0
+                 "--no-attached", "--layout", "url"]) == 0
     assert "0 attached comment(s)" in capsys.readouterr().err
-    assert "attached" not in Bundle.load(tmp_path / "cli2/news/spring-bloom-report").data
+    assert "attached" not in Bundle.load(tmp_path / "cli2/content/news/spring-bloom-report").data

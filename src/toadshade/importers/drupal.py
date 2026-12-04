@@ -40,7 +40,9 @@ from typing import Iterable, Iterator
 from urllib.parse import unquote, urlparse
 
 from .. import __version__
-from .base import AliasPlacement, BundleDraft, Exporter, markdown_for, slugify
+from .base import (
+    BundleDraft, Exporter, add_layout_argument, command_line, markdown_for, slugify, type_slug,
+)
 
 # --------------------------------------------------------------------------
 # 1. PHP's serialize() format, which is how Drupal stores configuration
@@ -584,12 +586,18 @@ class DrupalDatabase:
             storage = storages.get(name)
             if not storage:
                 continue
+            handler = ((cfg.get("settings") or {}).get("handler_settings") or {})
+            target_bundles = handler.get("target_bundles") if isinstance(handler, dict) else None
             definitions.append({
                 "name": name,
                 "type": storage.get("type") or cfg.get("field_type"),
                 "label": cfg.get("label") or name,
+                "description": cfg.get("description") or None,
                 "cardinality": storage.get("cardinality", 1),
+                "required": bool(cfg.get("required", False)),
                 "target_type": (storage.get("settings") or {}).get("target_type"),
+                "target_bundles": sorted(target_bundles) if isinstance(target_bundles, dict) else None,
+                "settings": storage.get("settings") or {},
                 "table": dedicated_table_name(entity_type, name, storage.get("uuid", "")),
             })
 
@@ -600,6 +608,45 @@ class DrupalDatabase:
             return (1, 0, definition["name"])   # hidden on the form: last
 
         return sorted(definitions, key=order)
+
+    def bundles_present(self, entity_type: str) -> list:
+        """The bundles that have at least one row, from the data table."""
+        desc = self.descriptors.get(entity_type)
+        if not desc:
+            return []
+        if not desc["bundle"]:
+            return [entity_type] if self.optional_query(
+                f"SELECT 1 FROM {self.table(desc['data'])} LIMIT 1") else []
+        rows = self.optional_query(
+            f"SELECT DISTINCT {desc['bundle']} AS bundle FROM {self.table(desc['data'])} ORDER BY 1")
+        return [row["bundle"] for row in rows if row.get("bundle")]
+
+    def bundle_info(self, entity_type: str, bundle: str) -> dict:
+        """Label and description of a bundle from its config entity, when
+        the site has one (`node.type.*`, `taxonomy.vocabulary.*`,
+        `media.type.*`, `comment.type.*`, `paragraphs.paragraphs_type.*`)."""
+        prefixes = {
+            "node": "node.type.", "taxonomy_term": "taxonomy.vocabulary.", "media": "media.type.",
+            "comment": "comment.type.", "paragraph": "paragraphs.paragraphs_type.",
+        }
+        cfg = self.config(prefixes[entity_type] + bundle) if entity_type in prefixes else None
+        cfg = cfg if isinstance(cfg, dict) else {}
+        label = cfg.get("name") or cfg.get("label") or bundle.replace("_", " ").capitalize()
+        info = {"label": label, "description": cfg.get("description") or None}
+        if cfg.get("target_entity_type_id"):
+            info["target_entity_type"] = cfg["target_entity_type_id"]
+        return info
+
+    def count(self, entity_type: str) -> int:
+        """How many entities of one type the site has (default language)."""
+        return len(self._select(entity_type))
+
+    def populated(self, definition: dict, entity_type: str, bundle: str) -> int:
+        """How many entities of one bundle carry at least one value of a
+        field. Reads the same cached rows the export did."""
+        rows = self.field_rows(definition["table"])
+        return sum(1 for entity_rows in rows.values()
+                   if any(r.get("bundle") == bundle for r in entity_rows))
 
     def field_rows(self, table: str) -> dict:
         """Every live row of one field table, grouped by entity id."""
@@ -815,6 +862,16 @@ META_COLUMNS = ("status", "created", "changed")
 TIMESTAMP_COLUMNS = {"created", "changed", "access", "login"}
 TEXT_TYPES = {"text", "text_long", "text_with_summary"}
 FILE_TYPES = {"image", "file"}
+#: Field types whose values the builder has a rule for even when they have
+#: more than a `value` column. Anything else with extra columns is passed
+#: through as `$raw` (SPEC §3). Single-column types never need listing.
+SCALAR_TYPES = {
+    "boolean", "timestamp", "smartdate", "daterange", "datetime", "created", "changed",
+    "string", "string_long", "integer", "decimal", "float", "email", "telephone", "uri",
+    "list_string", "list_integer", "list_float", "language", "uuid",
+    # Backdrop's date types, which its builder turns into ISO strings.
+    "date", "datestamp",
+}
 #: Props the Markdown layer leaves out: machine detail, not reviewable prose.
 NOT_FOR_REVIEWERS = {"body_html", "format"}
 #: Account columns that are credentials or personal data, not content. Left
@@ -862,6 +919,7 @@ class _BundleBuilder:
         self.meta: dict = {}         # settings that describe the page, not its content
         self._by_source: dict = {}   # file on disk -> bundle path
         self._depth = 0              # 1 while building the page's own component
+        self.where = None            # the page's folder glob, for the gaps table
 
     def next_id(self) -> str:
         self.count += 1
@@ -879,6 +937,8 @@ class _BundleBuilder:
     def _component(self, record: dict) -> dict:
         desc = self.exporter.descriptors[record["entity_type"]]
         component = {"id": self.next_id(), "type": f"{record['entity_type']}-{record['bundle']}"}
+        if self._depth == 1 and self.where is None and self.exporter.layout == "type":
+            self.where = f"content/{self.exporter.type_name(record['entity_type'], record['bundle'])}/*"
         props: dict = {}
         slots: dict = {}
         if record.get("label") is not None:
@@ -977,6 +1037,16 @@ class _BundleBuilder:
             props[name] = links[0] if single else links
             if any(options):
                 props[f"{name}_options"] = options[0] if single else options
+        elif field_type not in SCALAR_TYPES and any(set(v) != {"value"} for v in values):
+            # A type with its own columns and no rule here: passed through
+            # raw with its type name, never guessed at (SPEC §3), and listed
+            # in the manifest's gaps table.
+            props[name] = {"$raw": {"type": field_type, "values": [dict(v) for v in values]}}
+            self.exporter.raw_types.add(field_type)
+            self.exporter.gaps.add(
+                "field-type-passthrough", field_type, where=self.where,
+                note=f"{name} written as $raw: no rule for this field type",
+            )
         else:
             scalars = [self.scalar(field_type, v) for v in values]
             props[name] = scalars[0] if single else scalars
@@ -1052,6 +1122,10 @@ class _BundleBuilder:
         else:
             # Not on disk, so a plain string — never a reference that fails.
             props[f"{field_type}_url"] = uri or f"file:{value.get('target_id')}"
+            self.exporter.gaps.add(
+                "unresolved-asset", field_type, where=self.where,
+                note=f"file not found under --files-dir; written as {field_type}_url",
+            )
             if value.get("alt"):
                 props["alt"] = value["alt"]
             if title:
@@ -1071,6 +1145,10 @@ class _BundleBuilder:
             props[name] = ref
         else:
             props[f"{name}_url"] = uri
+            self.exporter.gaps.add(
+                "unresolved-asset", name, where=self.where,
+                note=f"file not found under --files-dir; written as {name}_url",
+            )
 
     def inline_image(self, src: str, alt: str, sink: list) -> str:
         """An <img> in body HTML: copy it into the bundle when it's a site file."""
@@ -1228,9 +1306,11 @@ def drupal_markdown(draft: BundleDraft) -> str:
 
 
 class DrupalToToadshade(Exporter):
-    """One node, term, or user, one bundle, filed by its path alias."""
+    """One node, term, or user, one bundle, filed by content type (or by
+    its path alias with `--layout url`)."""
 
     name = "drupal-to-toadshade"
+    system = "drupal"
     #: The swappable pieces. `backdrop.py` replaces all four; the bundle
     #: layer below reads the source only through them.
     database_class = DrupalDatabase
@@ -1239,12 +1319,15 @@ class DrupalToToadshade(Exporter):
     source_prefix = "drupal"
 
     def __init__(
-        self, source, content_root, files_dir=None, private_dir=None,
+        self, source, root, files_dir=None, private_dir=None,
         files_url=DEFAULT_FILES_URL, entity_types=DEFAULT_ENTITY_TYPES,
         bundles=None, stop_after=None, prefix="", sections=None,
         include_secrets=False, active_users_only=False, attached=True,
+        layout="type",
     ):
-        super().__init__(source, content_root)
+        super().__init__(source, root, layout)
+        #: Field types written as `$raw` this run, for `_site/schema.json`.
+        self.raw_types: set = set()
         #: Read each page's comments into its bundle's `attached`. On by
         #: default; `--no-attached` skips them.
         self.attached = attached
@@ -1268,9 +1351,8 @@ class DrupalToToadshade(Exporter):
         self.entity_types = list(entity_types)
         self.bundles = set(bundles) if bundles else None
         self.stop_after = stop_after
-        #: {"session": "meetings"} or {"node.session": "meetings"}
+        #: {"session": "meetings"} or {"node.session": "meetings"}; URL layout only
         self.sections = dict(sections or {})
-        self._placement = None
 
     # -- fetch ------------------------------------------------------------
 
@@ -1299,7 +1381,9 @@ class DrupalToToadshade(Exporter):
         alias = page_url(record).replace(" ", "%20")
         if alias != "/":
             alias = "/" + alias.strip("/")
-        directory, slug = self.place(alias, record["entity_type"], record["bundle"])
+        bundle_type = self.type_name(record["entity_type"], record["bundle"])
+        directory, slug = self.place(alias, record["entity_type"], record["bundle"], type=bundle_type)
+        parent, order = self.hierarchy(record)
 
         meta = {
             "source": f"{self.source_prefix}:{record['entity_type']}/{record['id']}",
@@ -1333,36 +1417,146 @@ class DrupalToToadshade(Exporter):
             slug=slug,
             title=str(title),
             alias=alias,
+            type=bundle_type,
             components=[component],
             assets=builder.assets,
             meta=meta,
             directory=directory,
             attached=attached,
+            parent=parent,
+            order=order,
         )
         draft.markdown = drupal_markdown(draft)
         return draft
 
-    def place(self, alias: str, entity_type: str = "", bundle: str = "") -> tuple:
-        """Alias to (directory, slug). The rules are `base.AliasPlacement`'s:
-        filed by alias, parents move one level down, `--sections` for flat
-        URLs, `-2` for collisions."""
-        return self.placement.place(alias, entity_type, bundle)
+    @staticmethod
+    def type_name(entity_type: str, bundle: str) -> str:
+        """The bundle's `type` (SPEC §3): a node's bundle name on its own
+        (`article`, `meeting`), the entity type alone when it has no bundles
+        of its own (`user`), and `{entity_type}-{bundle}` otherwise
+        (`taxonomy_term-tags`, `media-image`), so one word means one thing
+        across the tree."""
+        if entity_type == "node" or entity_type == bundle or not bundle:
+            return type_slug(bundle or entity_type, fallback="page")
+        return type_slug(f"{entity_type}-{bundle}", fallback="page")
 
-    @property
-    def placement(self) -> AliasPlacement:
-        if self._placement is None:
-            def paths():
-                aliases = [a for by_lang in self.db.aliases().values() for a in by_lang.values()]
-                # System paths (/node/5) hold bundles too: /node/0, /user/0, ...
-                return aliases + [d["path"].format(id=0) for d in self.descriptors.values() if d["path"]]
-            self._placement = AliasPlacement(paths, self.sections)
-        return self._placement
+    def hierarchy(self, record: dict) -> tuple:
+        """(`parent`, `order`) for the page: a taxonomy term's parent term
+        and weight. Nodes have no hierarchy in Drupal, so (None, None)."""
+        if record["entity_type"] != "taxonomy_term":
+            return None, None
+        parent = None
+        for field in record["fields"]:
+            if field["name"] == "parent":
+                for value in field["values"]:
+                    if value.get("target") and value["target"].get("exists"):
+                        parent = page_url(value["target"])
+                        break
+        weight = record["base"].get("weight")
+        order = int(weight) if isinstance(weight, (int, float)) or (isinstance(weight, str) and weight.lstrip("-").isdigit()) else None
+        return parent, order
 
-    def parents(self) -> set:
-        return self.placement.parents()
+    def placement_paths(self) -> list:
+        aliases = [a for by_lang in self.db.aliases().values() for a in by_lang.values()]
+        # System paths (/node/5) hold bundles too: /node/0, /user/0, ...
+        return aliases + [d["path"].format(id=0) for d in self.descriptors.values() if d["path"]]
 
-    def section_for(self, entity_type: str, bundle: str) -> list:
-        return self.placement.section_for(entity_type, bundle)
+    # -- the tree: manifest and schema ------------------------------------
+
+    def source_info(self) -> dict:
+        site = self.db.config("system.site") or {}
+        return {"version": None, "name": site.get("name") if isinstance(site, dict) else None, "url": None}
+
+    def snapshot_info(self) -> dict:
+        info = super().snapshot_info()
+        if info.get("description") is None:
+            info["description"] = f"{self.system} database read live"
+        return info
+
+    def flags(self) -> dict:
+        return {
+            "entity_types": list(self.entity_types),
+            "bundles": sorted(self.bundles) if self.bundles else None,
+            "sections": self.sections or None,
+            "include_account_secrets": self.include_secrets,
+            "active_users_only": self.active_users_only,
+            "attached": self.attached,
+            "files_dir": self.files_dir is not None,
+            "stop_after": self.stop_after,
+        }
+
+    def finish(self) -> dict:
+        for entity_type, desc in self.descriptors.items():
+            if not desc["path"] or entity_type in self.entity_types:
+                continue
+            count = self.db.count(entity_type)
+            if count:
+                note = "not in --entity-types"
+                if entity_type in EMBEDDED_TYPES:
+                    note += "; embedded where a page references it, no bundles of its own"
+                self.gaps.add("entity-type-skipped", entity_type, count=count, note=note)
+        return super().finish()
+
+    def schema(self) -> list:
+        """`_site/schema.json` `types` (SPEC §7a): one entry per entity type
+        and bundle the site has, whether or not it was exported, with each
+        field's type, label, cardinality, required, targets and how many
+        records carry it."""
+        types = []
+        comment_fields: list = []   # (entity_type, bundle, comment_type or None)
+        for entity_type, desc in self.descriptors.items():
+            for bundle in self.db.bundles_present(entity_type):
+                info = self.db.bundle_info(entity_type, bundle)
+                fields = {}
+                for definition in self.db.field_definitions(entity_type, bundle):
+                    entry = {
+                        "type": definition["type"],
+                        "label": definition["label"],
+                        "cardinality": definition.get("cardinality", 1),
+                        "required": bool(definition.get("required", False)),
+                    }
+                    if definition.get("description"):
+                        entry["description"] = definition["description"]
+                    if definition.get("target_type"):
+                        entry["target_type"] = definition["target_type"]
+                    if definition.get("target_bundles"):
+                        entry["target_bundles"] = definition["target_bundles"]
+                    allowed = (definition.get("settings") or {}).get("allowed_values")
+                    if allowed:
+                        entry["allowed_values"] = allowed
+                    entry["populated"] = self.db.populated(definition, entity_type, bundle)
+                    if definition["type"] in self.raw_types:
+                        entry["toadshade"] = "$raw"
+                    if definition["type"] == "comment":
+                        comment_fields.append(
+                            (entity_type, bundle, (definition.get("settings") or {}).get("comment_type")))
+                    fields[definition["name"]] = entry
+                types.append({
+                    "type": self.type_name(entity_type, bundle),
+                    "entity_type": entity_type,
+                    "bundle": bundle,
+                    "label": info["label"],
+                    "description": info.get("description"),
+                    "pages": bool(desc["path"]) and entity_type in self.entity_types,
+                    "count": self.db.count(entity_type) if not desc["bundle"] else None,
+                    "fields": fields,
+                    "_target_entity_type": info.get("target_entity_type"),
+                })
+        # Which page types each comment type is attached to.
+        for entry in types:
+            target = entry.pop("_target_entity_type", None)
+            if entry["entity_type"] != "comment":
+                continue
+            hosts = sorted({
+                self.type_name(host_type, host_bundle)
+                for host_type, host_bundle, comment_type in comment_fields
+                if comment_type == entry["bundle"] or (comment_type is None and host_type == (target or host_type))
+            })
+            entry["attached_to"] = hosts
+        for entry in types:
+            if entry.get("count") is None:
+                entry.pop("count", None)
+        return types
 
     # -- files ------------------------------------------------------------
 
@@ -1410,9 +1604,11 @@ def main(argv=None) -> int:
         description="Export Drupal 10/11 entities to Toadshade page bundles.",
         epilog="The MySQL password can be given in DRUPAL_DB_PASSWORD instead of the URL.",
     )
-    parser.add_argument("content_root", help="directory to write bundles into")
+    parser.add_argument("root", metavar="ROOT",
+                        help="the tree root: bundles go under ROOT/content/, the manifest at ROOT/toadshade.json")
     parser.add_argument("--db", required=True,
                         help="mysql://user[:pass]@host[:port]/database, or sqlite:///file.db")
+    add_layout_argument(parser)
     parser.add_argument("--files-dir", help="the site's public files directory (sites/default/files)")
     parser.add_argument("--private-dir", help="the site's private files directory")
     parser.add_argument("--files-url", default=DEFAULT_FILES_URL,
@@ -1442,7 +1638,8 @@ def main(argv=None) -> int:
 
     exporter = DrupalToToadshade(
         source=args.db,
-        content_root=args.content_root,
+        root=args.root,
+        layout=args.layout,
         files_dir=args.files_dir,
         private_dir=args.private_dir,
         files_url=args.files_url,
@@ -1457,14 +1654,16 @@ def main(argv=None) -> int:
         active_users_only=args.active_users_only,
         attached=not args.no_attached,
     )
+    exporter.command = command_line(parser.prog, argv)
 
     count = 0
     for path in exporter.export(render=not args.no_render):
         print(path)
         count += 1
 
-    print(f"\n{count} bundle(s) written to {Path(args.content_root)}, "
-          f"{exporter.attached_count} attached comment(s)", file=sys.stderr)
+    print(f"\n{count} bundle(s) written to {exporter.content_root}, "
+          f"{exporter.attached_count} attached comment(s); manifest at {exporter.root / 'toadshade.json'}",
+          file=sys.stderr)
     return 0
 
 

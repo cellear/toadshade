@@ -20,8 +20,9 @@ from .render import render_bundle
 from .validate import validate_bundle
 
 TEMPLATE_JSON = {
-    "toadshade": "0.1",
+    "toadshade": "0.2",
     "slug": "",
+    "type": "page",
     "title": "",
     "alias": "",
     "components": [

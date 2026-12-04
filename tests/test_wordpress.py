@@ -29,9 +29,11 @@ UPLOADS = FIXTURES / "wordpress-uploads"
 
 @pytest.fixture
 def root(tmp_path):
-    content = tmp_path / "content"
-    list(WordPressToToadshade(WXR, content, uploads_dir=UPLOADS, sections={"post": "blog"}).export())
-    return content
+    """The content root of a URL-layout export; see test_drupal.py."""
+    tree = tmp_path / "tree"
+    list(WordPressToToadshade(WXR, tree, uploads_dir=UPLOADS, sections={"post": "blog"},
+                              layout="url").export())
+    return tree / "content"
 
 
 def walk(component):
@@ -151,8 +153,8 @@ def test_internal_types_and_junk_statuses_are_skipped(root):
 
 
 def test_without_sections_flat_posts_stay_at_the_top(tmp_path):
-    root = tmp_path / "content"
-    list(WordPressToToadshade(WXR, root, uploads_dir=UPLOADS).export(render=False))
+    root = tmp_path / "tree" / "content"
+    list(WordPressToToadshade(WXR, tmp_path / "tree", uploads_dir=UPLOADS, layout="url").export(render=False))
     assert (root / "spring-bloom-report/spring-bloom-report.json").exists()
 
 
@@ -163,8 +165,8 @@ def test_plain_permalinks_rebuild_the_page_tree(tmp_path):
         text = text.replace(f"<link>https://woods.example.com/{path}</link>",
                             f"<link>https://woods.example.com/?page_id={post_id}</link>")
     plain.write_text(text, encoding="utf-8")
-    root = tmp_path / "content"
-    list(WordPressToToadshade(plain, root, uploads_dir=UPLOADS).export(render=False))
+    root = tmp_path / "tree" / "content"
+    list(WordPressToToadshade(plain, tmp_path / "tree", uploads_dir=UPLOADS, layout="url").export(render=False))
     assert bundle(root, "about/team")["alias"] == "/about/team"
     assert bundle(root, "about/about")["alias"] == "/about"
 
@@ -257,8 +259,8 @@ def test_markdown_layer_leaves_out_html(root):
 
 
 def test_without_uploads_dir_nothing_dangles(tmp_path):
-    root = tmp_path / "content"
-    list(WordPressToToadshade(WXR, root).export(render=False))
+    root = tmp_path / "tree" / "content"
+    list(WordPressToToadshade(WXR, tmp_path / "tree", layout="url").export(render=False))
     for b in find_bundles(root):
         assert validate_bundle(b).ok
         assert not (b.path / "assets").exists()
@@ -280,9 +282,9 @@ def test_post_types_and_stop_after(tmp_path):
 
 
 def test_cli(tmp_path):
-    root = tmp_path / "content"
-    assert main([str(root), str(WXR), "--uploads-dir", str(UPLOADS), "--sections", "post=blog",
-                 "--post-types", "post,page", "--no-render"]) == 0
+    root = tmp_path / "tree" / "content"
+    assert main([str(tmp_path / "tree"), str(WXR), "--uploads-dir", str(UPLOADS), "--sections", "post=blog",
+                 "--post-types", "post,page", "--layout", "url", "--no-render"]) == 0
     assert len(list(find_bundles(root))) == 6
     assert (root / "blog/fern-walk/fern-walk.json").exists()
     with pytest.raises(SystemExit):
