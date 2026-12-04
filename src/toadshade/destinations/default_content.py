@@ -50,6 +50,17 @@ field items, hidden terms are unpublished, the front page gets an alias and
 `page.front`, and `_site/menus.json` (via `--site-dir`) becomes menu links.
 Anything the mapping does not name still takes the generic path above.
 
+When the mapping has a `paragraphs` section, a page's components are written
+as Paragraphs: each component becomes a paragraph record nested inline in
+its host's `entity_reference_revisions` field item (`{entity: {_meta, default}}`,
+the shape `drush dcer` exports and core's importer reads), recursing through
+slots, in document order. Component types the mapping does not name are
+flattened into a `text` paragraph when one is mapped, else into the body, and
+counted as `paragraph-unmapped`. With `--generate-config` the tree's
+`_site/schema.json` (SPEC 7a) is turned into the Drupal config the recipe
+needs (`config/`: content types, paragraph types, fields, displays) and a
+mapping, so a fielded source lands on an empty site in one `recipe:apply`.
+
 The output folder gets a `recipe.yml` too, so it is a Drupal recipe as it
 stands: `drush recipe:apply /path/to/out` imports it with no contrib module.
 """
@@ -75,7 +86,7 @@ from ..bundle import Bundle
 from ..importers.base import slugify
 from ..render import format_date, format_range, is_asset, is_url, looks_like_image, pretty
 from .base import Destination, entity_kind, source_bundle
-from .mapping import SLOT_TYPES, BundleSpec, FieldSpec, Mapping
+from .mapping import SLOT_TYPES, BundleSpec, FieldSpec, Mapping, ParagraphSpec
 
 GENERATOR = f"toadshade-to-default-content {__version__}"
 
@@ -92,6 +103,8 @@ SILENT_PROPS = {"body_html", "format", "image", "file", "media", "see"}
 
 #: Component types that stand for something only the destination can build.
 PLACEHOLDER_TYPES = {"menu", "view"}
+#: Component types whose `images` slot holds the inline images of their prose.
+PROSE_TYPES = {"text", "block", "hero"}
 
 _IMG_SRC = re.compile(r"""(<img\b[^>]*?\bsrc=)(["'])([^"']*)\2""", re.I)
 _HREF = re.compile(r"""href=(["'])(/[^"'#?]*)""", re.I)
@@ -279,6 +292,34 @@ def as_bool(value) -> bool:
     return bool(value)
 
 
+def is_raw(value) -> bool:
+    """A SPEC 3 `$raw` passthrough value."""
+    return isinstance(value, dict) and isinstance(value.get("$raw"), dict)
+
+
+def looks_like_html(value) -> bool:
+    return isinstance(value, str) and bool(re.search(r"<[a-zA-Z][^>]*>", value))
+
+
+def infer_field_type(name: str, value) -> str:
+    """A field spec type for a paragraph prop the mapping did not type."""
+    if isinstance(value, list) and value:
+        return infer_field_type(name, value[0])
+    if is_asset(value):
+        return "image" if looks_like_image(str(value["$asset"])) else "file"
+    if is_raw(value):
+        return "text"
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, int):
+        return "integer"
+    if isinstance(value, float):
+        return "decimal"
+    if name in BODY_PROPS or name.endswith("_html") or looks_like_html(value):
+        return "text"
+    return "string"
+
+
 # --------------------------------------------------------------------------
 # 4. One bundle → one body, one list of files, one list of references
 # --------------------------------------------------------------------------
@@ -298,6 +339,8 @@ class Composed:
     unpublish: bool = False                         # mapped path: a hide flag was set
     body_format: Optional[str] = None               # mapped path: format of the body's text
     spec: Optional[BundleSpec] = None
+    mapped: bool = False                            # typed fields were written; the generic fields are not used
+    paragraphs: int = 0                             # paragraph records written, nested ones included
 
 
 class _Composer:
@@ -325,6 +368,12 @@ class _Composer:
         self.spec = writer.bundle_spec_for(bundle)
         self.out.spec = self.spec
         self.mapped = self.spec is not None and not self.spec.collapse
+        # Paragraphs: the node field top-level components land in, when the
+        # mapping writes this tree's components as paragraphs at all.
+        self.components_field = writer.mapping.components_field_for(self.spec) if kind == "node" else None
+        if self.components_field is not None:
+            self.mapped = True
+        self.out.mapped = self.mapped
         self._wants_cover = kind == "node" and bool(writer.image_field) and not self.mapped
 
     # -- assets -----------------------------------------------------------
@@ -448,7 +497,7 @@ class _Composer:
         items, and drop what the destination places by configuration. Returns
         a copy of the component holding only what the generic path should
         still see."""
-        spec = self.spec
+        spec = self.spec if self.spec is not None else BundleSpec(key="")
         props = dict(component.get("props") or {})
         slots = {name: list(children) for name, children in (component.get("slots") or {}).items()}
 
@@ -459,15 +508,16 @@ class _Composer:
                 props.pop(name)
                 self.w.report.lost(self.bundle, "prop-ignored", f"`{name}` is left out by the mapping")
                 continue
-            fspec = self.w.mapping.field_spec(name, spec)
-            if fspec is None or fspec.type in SLOT_TYPES:
+            target = spec.props.get(name, name)
+            fspec = self.w.mapping.field_spec(target, spec)
+            if fspec is None or fspec.type in SLOT_TYPES or fspec.type == "paragraphs":
                 continue  # unmapped, or a kind that lives in slots: generic path
             items = self.prop_items(name, props[name], fspec)
             if items is None:
                 continue  # could not be typed; reported, generic path
             props.pop(name)
             if items:
-                self.out.fields[name] = items
+                self.out.fields.setdefault(target, []).extend(items)
 
         for slot_name in list(slots):
             kept = []
@@ -480,7 +530,20 @@ class _Composer:
                 kept.append(child)
             target = spec.slots.get(slot_name, slot_name)
             fspec = None if target == "body" else self.w.mapping.field_spec(target, spec)
-            if fspec is not None and fspec.type in SLOT_TYPES:
+            if fspec is None and target != "body" and self.components_field and (
+                slot_name in spec.slots or target == self.components_field or target not in self.w.mapping.fields
+            ):
+                # A slot the spec routes to a paragraphs field, or one it does
+                # not name at all: it holds this page's components.
+                target = target if slot_name in spec.slots else self.components_field
+                fspec = FieldSpec(target, "paragraphs")
+            if fspec is not None and fspec.type == "paragraphs":
+                if kept:
+                    items_ = self.paragraph_items(kept, depth=0)
+                    if items_:
+                        self.out.fields.setdefault(target, []).extend(items_)
+                kept = []
+            elif fspec is not None and fspec.type in SLOT_TYPES:
                 remaining = []
                 for child in kept:
                     if child.get("type") in SLOT_TYPES[fspec.type]:
@@ -641,12 +704,198 @@ class _Composer:
                 self.consumed_ids.add(child.get("id"))
         return self.rewrite_sources(markup).strip()
 
+    # -- paragraphs -------------------------------------------------------
+
+    def paragraph_items(self, children: list, depth: int) -> list:
+        """`{entity: record}` items for a list of sibling components, in
+        document order. Components with no paragraph spec are flattened (see
+        `unmapped_paragraph`); a paragraph's unmapped slots are hoisted into
+        this list after it, so nothing is lost by nesting."""
+        items = []
+        for child in children:
+            if child.get("id") in self.consumed_ids:
+                continue
+            pspec = self.w.mapping.paragraph_spec(str(child.get("type", "")))
+            if pspec is None:
+                items.extend(self.unmapped_paragraph(child, depth))
+                continue
+            record, hoisted = self.paragraph(child, pspec, depth)
+            items.append({"entity": record})
+            items.extend(hoisted)
+        return items
+
+    def paragraph_uuid(self, component: dict, depth: int) -> str:
+        self.out.paragraphs += 1
+        key = component.get("id") or f"n{self.out.paragraphs}"
+        return str(uuid.uuid5(NAMESPACE, f"paragraph:{self.alias}#{key}"))
+
+    def paragraph(self, component: dict, pspec: ParagraphSpec, depth: int) -> tuple:
+        """One component as a paragraph record (`_meta` + `default`), plus
+        any items hoisted out of slots the spec does not name."""
+        ctype = str(component.get("type", ""))
+        props = dict(component.get("props") or {})
+        slots = component.get("slots") or {}
+        self.consumed_ids.add(component.get("id"))
+        fields: dict = {}
+        consumed: set = set()
+        hoisted: list = []
+
+        for name, target in pspec.props.items():
+            companion = "body_html" if name == "body" else f"{name}_html"
+            if name not in props and companion not in props:
+                continue
+            value = props[name] if name in props else props[companion]
+            fspec = self.w.mapping.field_spec(target, pspec) or FieldSpec(target, infer_field_type(name, value))
+            items_ = self.paragraph_field_items(ctype, name, value, fspec, props, slots, consumed)
+            consumed.add(name)
+            if companion in props:
+                consumed.add(companion)
+            if items_:
+                fields.setdefault(target, []).extend(items_)
+                if fspec.type == "image":
+                    consumed.update(("width", "height"))
+
+        for name, value in props.items():
+            if name in consumed or name in ("format",) or value in ("", None, [], {}):
+                continue
+            if name.endswith("_html") and name[:-5] in consumed:
+                continue  # the HTML companion of a prop that was written
+            if name.endswith("_format") and name[:-7] in consumed:
+                continue
+            shown = json.dumps(value, ensure_ascii=False) if isinstance(value, (dict, list)) else str(value)
+            self.w.report.lost(self.bundle, "paragraph-prop-dropped", f"`{ctype}.{name}` has no field on paragraph type `{pspec.bundle}`; dropped ({shown[:80]})")
+
+        for slot_name, children in slots.items():
+            if slot_name in pspec.slots:
+                nested = self.paragraph_items(children, depth + 1)
+                if nested:
+                    fields.setdefault(pspec.slots[slot_name], []).extend(nested)
+            elif slot_name == "images" and ctype in PROSE_TYPES:
+                for child in children:  # inline images of the prose, already registered
+                    if is_asset((child.get("props") or {}).get("image")):
+                        self.file_for(child["props"]["image"])
+                        self.consumed_ids.add(child.get("id"))
+            else:
+                extra = self.paragraph_items(children, depth)
+                if extra:
+                    hoisted.extend(extra)
+                    self.w.report.lost(self.bundle, "paragraph-slot-hoisted", f"`{ctype}.{slot_name}` has no paragraphs field on `{pspec.bundle}`; its {len(extra)} component(s) follow the paragraph as siblings")
+
+        record = {
+            "_meta": {
+                "version": "1.0",
+                "entity_type": "paragraph",
+                "uuid": self.paragraph_uuid(component, depth),
+                "bundle": pspec.bundle,
+                "default_langcode": self.w.langcode,
+            },
+            "default": {"status": [item(value=True)], **fields},
+        }
+        return record, hoisted
+
+    def paragraph_field_items(self, ctype: str, name: str, value, fspec: FieldSpec, props: dict, slots: dict, consumed: set) -> list:
+        """Field items for one paragraph prop. Reports and returns [] when
+        the value does not fit."""
+        if fspec.type == "paragraphs":
+            self.w.report.lost(self.bundle, "paragraph-prop-dropped", f"`{ctype}.{name}` is a prop but `{fspec.name}` is a paragraphs field; put the children in a slot")
+            return []
+        if is_raw(value):
+            raw = value["$raw"]
+            text = json.dumps(raw, indent=2, ensure_ascii=False)
+            self.w.report.lost(self.bundle, "raw-as-json", f"`{ctype}.{name}` is a `$raw` {raw.get('type')} value; written to `{fspec.name}` as JSON")
+            if fspec.type == "text":
+                return [item(value=f"<pre>{html.escape(text)}</pre>", format=self.w.mapping.format_for(None, self.w.text_format))]
+            if fspec.type == "string":
+                return [item(value=json.dumps(raw, ensure_ascii=False))]
+            self.w.report.lost(self.bundle, "paragraph-prop-dropped", f"`{ctype}.{name}`: a `$raw` value cannot be typed as {fspec.type}; dropped")
+            return []
+        if fspec.type == "text":
+            companion = "body_html" if name == "body" else f"{name}_html"
+            fmt_key = "format" if name in BODY_PROPS or name == "body_html" else f"{name}_format"
+            markup = None
+            if isinstance(props.get(companion), str) and props[companion].strip():
+                markup = props[companion]
+                consumed.add(companion)
+            elif isinstance(value, str) and value.strip():
+                if name.endswith("_html") or looks_like_html(value):
+                    markup = value
+                else:
+                    markup = markdown_to_html(value)
+                    self.w.report.lost(self.bundle, "markdown-rendered", f"`{ctype}.{name}`: no HTML companion; the Markdown was rendered by the built-in minimal converter")
+            if markup is None:
+                return []
+            for child in (slots.get("images") or []) if ctype in PROSE_TYPES else []:
+                if is_asset((child.get("props") or {}).get("image")):
+                    self.file_for(child["props"]["image"])
+                    self.consumed_ids.add(child.get("id"))
+            markup = self.rewrite_sources(markup.replace("\r\n", "\n")).strip()
+            fmt = fspec.format or self.w.mapping.format_for(props.get(fmt_key) or props.get("format"), self.w.text_format)
+            return [item(value=markup, format=fmt)]
+        if fspec.type == "image":
+            items_ = []
+            for one in (value if isinstance(value, list) else [value]):
+                if not is_asset(one):
+                    self.w.report.lost(self.bundle, "value-unparsed", f"`{ctype}.{name}`: {one!r} is not an asset reference")
+                    continue
+                image = self.image_item(one, props)
+                if image is not None:
+                    items_.append(image)
+            return items_
+        if fspec.type == "file":
+            items_ = []
+            for one in (value if isinstance(value, list) else [value]):
+                if not is_asset(one):
+                    self.w.report.lost(self.bundle, "value-unparsed", f"`{ctype}.{name}`: {one!r} is not an asset reference")
+                    continue
+                record = self.file_for(one)
+                if record is not None:
+                    items_.append(item(entity=record.uuid, display=True, description=str(one.get("title") or one.get("alt") or "")))
+            return items_
+        return self.prop_items(f"{ctype}.{name}", value, fspec) or []
+
+    def unmapped_paragraph(self, component: dict, depth: int) -> list:
+        """A component type with no paragraph spec: flattened by the generic
+        path into one `text` paragraph when the mapping has one, else into
+        the body. Either way the report says so."""
+        ctype = str(component.get("type", ""))
+        saved, self.parts = self.parts, []
+        self.component(component, depth=depth + 1)
+        markup = "\n".join(part for part in self.parts if part).strip()
+        self.parts = saved
+        text_spec = self.w.mapping.paragraph_spec("text")
+        text_field = text_spec.text_field(self.w.mapping) if text_spec is not None else None
+        if not markup:
+            self.w.report.lost(self.bundle, "paragraph-unmapped", f"`{ctype}` has no paragraph mapping and nothing to carry; dropped")
+            return []
+        if text_field:
+            self.w.report.lost(self.bundle, "paragraph-unmapped", f"`{ctype}` has no paragraph mapping; flattened into a `{text_spec.bundle}` paragraph (`{text_field}`)")
+            record = {
+                "_meta": {
+                    "version": "1.0",
+                    "entity_type": "paragraph",
+                    "uuid": self.paragraph_uuid(component, depth),
+                    "bundle": text_spec.bundle,
+                    "default_langcode": self.w.langcode,
+                },
+                "default": {"status": [item(value=True)], text_field: [item(value=markup, format=self.w.mapping.format_for(None, self.w.text_format))]},
+            }
+            return [{"entity": record}]
+        self.parts.append(markup)
+        self.w.report.lost(self.bundle, "paragraph-unmapped", f"`{ctype}` has no paragraph mapping and no `text` paragraph is mapped; flattened into the body")
+        return []
+
     # -- components -------------------------------------------------------
 
     def run(self) -> Composed:
         components = self.bundle.data.get("components") or []
-        for component in components:
-            self.component(component, depth=0, top=True)
+        if self.components_field and components and self.w.mapping.paragraph_spec(str(components[0].get("type", ""))) is not None:
+            # No page wrapper: the bundle's component list is the page's content.
+            items_ = self.paragraph_items(components, depth=0)
+            if items_:
+                self.out.fields[self.components_field] = items_
+        else:
+            for component in components:
+                self.component(component, depth=0, top=True)
         self.out.html = "\n".join(part for part in self.parts if part).strip()
         return self.out
 
@@ -865,7 +1114,8 @@ class ToadshadeToDefaultContent(Destination):
     def bundle_spec_for(self, bundle: Bundle) -> Optional[BundleSpec]:
         components = bundle.data.get("components") or []
         ctype = str(components[0].get("type", "")) if components else ""
-        return self.mapping.bundle_spec(ctype, source_bundle(bundle))
+        bundle_type = bundle.data.get("type")
+        return self.mapping.bundle_spec(ctype, source_bundle(bundle), str(bundle_type) if bundle_type else None)
 
     def resolve_path(self, value) -> Optional[Bundle]:
         """A bundle by its source path (`/taxonomy/term/22`), for references an
@@ -1003,7 +1253,7 @@ class ToadshadeToDefaultContent(Destination):
         path = self.path_item(bundle)
         if path:
             default["path"] = path
-        mapped = spec is not None and not spec.collapse
+        mapped = composed.mapped
         if composed.html or not mapped:
             default["body"] = [item(value=composed.html, format=composed.body_format or self.text_format, summary="")]
         if composed.cover and self.image_field and not mapped:
@@ -1021,6 +1271,8 @@ class ToadshadeToDefaultContent(Destination):
         what = f"node `{node_type}` `{entity_uuid}`"
         if mapped and composed.fields:
             what += f", {len(composed.fields)} typed field(s)"
+        if composed.paragraphs:
+            what += f", {composed.paragraphs} paragraph(s)"
         if composed.files:
             what += f", {len(composed.files)} file(s)"
         self.report.record(bundle, what)

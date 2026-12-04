@@ -13,7 +13,7 @@ generic behaviour.
 
     {
       "bundles": {
-        "node-gig":         {"type": "gig"},
+        "node-gig":         {"type": "gig", "props": {"venue": "field_venue_name"}},
         "node-pile":        {"type": "page", "collapse": true},
         "taxonomy_term-gig": {"vocabulary": "gig"},
         "layout-moscone_flipped": {
@@ -44,7 +44,11 @@ generic behaviour.
 Bundle specs are keyed by the bundle's top-level `type` when it has one (SPEC
 0.2), else by the top component's type (`node-gig`), and fall back to the
 source bundle name (`gig`) so a tree whose components carry no prefix still
-maps.
+maps. A bundle spec's `props` renames a prop to the field it lands in; a prop
+not named there lands in the field of the same name. Field specs are global,
+not per bundle, because the source systems this is written for (Backdrop,
+Drupal 7) share one storage per field name across bundles; a `fields` key
+inside a bundle spec overrides them where that is not true.
 
 Paragraphs. When the destination holds a page's structured content as
 Paragraphs (`entity_reference_revisions` fields pointing at `paragraph`
@@ -82,10 +86,7 @@ from its value (an image asset is `image`, a boolean `boolean`, a `body_html`
 prop `text`, and so on). `components_field` may be set globally or per bundle
 spec; a bundle spec's `slots` may also name a `paragraphs` field directly.
 Without a `paragraphs` section nothing changes: the component tree is
-flattened into the body as before. Field specs are global, not per bundle, because the source
-systems this is written for (Backdrop, Drupal 7) share one storage per field
-name across bundles; a `fields` key inside a bundle spec overrides them where
-that is not true.
+flattened into the body as before.
 
 Field spec types and what the converter writes for each:
 
@@ -147,6 +148,7 @@ class BundleSpec:
     vocabulary: Optional[str] = None    # or vocabulary, for term bundles
     collapse: bool = False              # generic body-only mapping, into `type`
     slots: dict = field(default_factory=dict)      # slot name → field name (`body` = the body)
+    props: dict = field(default_factory=dict)      # prop name → field name, when they differ
     drop: list = field(default_factory=list)       # child component types placed by config instead
     ignore: list = field(default_factory=list)     # props to leave out silently
     fields: dict = field(default_factory=dict)     # per-bundle FieldSpec overrides
@@ -164,6 +166,7 @@ class BundleSpec:
             vocabulary=data.get("vocabulary"),
             collapse=bool(data.get("collapse", False)),
             slots=dict(data.get("slots") or {}),
+            props=dict(data.get("props") or {}),
             drop=list(data.get("drop") or []),
             ignore=list(data.get("ignore") or []),
             fields={name: FieldSpec.from_dict(name, spec) for name, spec in (data.get("fields") or {}).items()},

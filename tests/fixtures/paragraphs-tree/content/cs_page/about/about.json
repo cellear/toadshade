@@ -1,0 +1,107 @@
+{
+  "toadshade": "0.2",
+  "slug": "about",
+  "type": "cs_page",
+  "title": "About us",
+  "alias": "/about",
+  "components": [
+    {
+      "id": "s1",
+      "type": "cs_page",
+      "label": "Page",
+      "props": {
+        "title": "About us",
+        "subtitle": "Who we are"
+      },
+      "slots": {
+        "main": [
+          {
+            "id": "s2",
+            "type": "text",
+            "label": "Intro",
+            "props": {
+              "body": "Welcome to the ![Campus](assets/campus.png) campus. See [contact](/contact).",
+              "body_html": "<p>Welcome to the <img src=\"/files/campus.png\" alt=\"Campus\"> campus. See <a href=\"/contact\">contact</a>.</p>\r\n",
+              "format": "html"
+            },
+            "slots": {
+              "images": [
+                {
+                  "id": "s3",
+                  "type": "image",
+                  "props": {
+                    "image": {
+                      "$asset": "assets/campus.png",
+                      "alt": "Campus"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "id": "s4",
+            "type": "commonspot-faq",
+            "label": "FAQ",
+            "props": {
+              "question": "Where are we?",
+              "answer": "On the **hill**.",
+              "answer_html": "<p>On the <strong>hill</strong>.</p>"
+            }
+          },
+          {
+            "id": "s5",
+            "type": "columns",
+            "label": "Two columns",
+            "props": {},
+            "slots": {
+              "left": [
+                {
+                  "id": "s6",
+                  "type": "text",
+                  "props": {
+                    "body_html": "<p>Left column.</p>"
+                  }
+                }
+              ],
+              "right": [
+                {
+                  "id": "s7",
+                  "type": "image",
+                  "props": {
+                    "image": {
+                      "$asset": "assets/seal.png",
+                      "alt": "Seal",
+                      "title": "The seal"
+                    },
+                    "caption": "Our seal",
+                    "width": 1,
+                    "height": 1
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "aside": [
+          {
+            "id": "s8",
+            "type": "commonspot-callout",
+            "label": "Callout",
+            "props": {
+              "heading": "Visit",
+              "body_html": "<p>Come by.</p>",
+              "cta": "Directions → /contact"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "meta": {
+    "source": "commonspot:page/101",
+    "generator": "make_paragraphs_tree.py",
+    "status": 1,
+    "created": "2024-05-01T12:00:00+00:00"
+  }
+}

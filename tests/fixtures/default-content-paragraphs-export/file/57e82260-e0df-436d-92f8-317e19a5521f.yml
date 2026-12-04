@@ -1,0 +1,27 @@
+_meta:
+  version: '1.0'
+  entity_type: file
+  uuid: 57e82260-e0df-436d-92f8-317e19a5521f
+  default_langcode: en
+default:
+  uid:
+    -
+      target_id: 0
+  filename:
+    -
+      value: probe.png
+  uri:
+    -
+      value: 'public://toadshade/probe.png'
+  filemime:
+    -
+      value: image/png
+  filesize:
+    -
+      value: 69
+  status:
+    -
+      value: true
+  created:
+    -
+      value: 1796360687

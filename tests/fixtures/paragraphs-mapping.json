@@ -1,0 +1,36 @@
+{
+  "_note": "Hand-written mapping for tests/fixtures/paragraphs-tree: what --generate-config derives from its _site/schema.json. See src/toadshade/destinations/mapping.py.",
+  "components_field": "field_components",
+  "bundles": {
+    "cs_page": {
+      "type": "cs_page",
+      "props": {"subtitle": "field_subtitle"},
+      "slots": {"main": "field_main", "aside": "field_aside"},
+      "components_field": "field_main"
+    },
+    "cs_news": {"type": "cs_news"}
+  },
+  "paragraphs": {
+    "text": {"bundle": "text", "props": {"body": "field_body"}},
+    "commonspot-faq": {"bundle": "faq", "props": {"question": "field_question", "answer": "field_answer"}},
+    "columns": {"bundle": "columns", "slots": {"left": "field_left", "right": "field_right"}},
+    "image": {"bundle": "picture", "props": {"image": "field_image", "caption": "field_caption"}},
+    "commonspot-map": {"bundle": "map", "props": {"location": "field_location", "zoom": "field_zoom"}}
+  },
+  "fields": {
+    "field_subtitle": {"type": "string"},
+    "field_main": {"type": "paragraphs"},
+    "field_aside": {"type": "paragraphs"},
+    "field_components": {"type": "paragraphs"},
+    "field_body": {"type": "text"},
+    "field_question": {"type": "string"},
+    "field_answer": {"type": "text"},
+    "field_left": {"type": "paragraphs"},
+    "field_right": {"type": "paragraphs"},
+    "field_image": {"type": "image"},
+    "field_caption": {"type": "string"},
+    "field_location": {"type": "text"},
+    "field_zoom": {"type": "integer"}
+  },
+  "formats": {"html": "basic_html", "*": "basic_html"}
+}

@@ -1,0 +1,180 @@
+{
+  "toadshade": "0.2",
+  "generated": "2026-12-03T00:00:00+00:00",
+  "source": "commonspot (synthetic, make_paragraphs_tree.py)",
+  "types": [
+    {
+      "type": "cs_page",
+      "entity_type": "node",
+      "bundle": "cs_page",
+      "label": "Page",
+      "description": "A CommonSpot page: its own fields plus elements in two regions.",
+      "pages": true,
+      "fields": {
+        "subtitle": {
+          "type": "string",
+          "label": "Subtitle",
+          "cardinality": 1,
+          "required": false,
+          "populated": 2
+        },
+        "main": {
+          "type": "paragraphs",
+          "label": "Main content",
+          "cardinality": -1,
+          "required": false,
+          "target_bundles": [
+            "text",
+            "commonspot-faq",
+            "columns",
+            "image",
+            "commonspot-map"
+          ],
+          "populated": 3
+        },
+        "aside": {
+          "type": "paragraphs",
+          "label": "Sidebar",
+          "cardinality": -1,
+          "required": false,
+          "target_bundles": [
+            "text",
+            "image"
+          ],
+          "populated": 1
+        }
+      }
+    },
+    {
+      "type": "cs_news",
+      "entity_type": "node",
+      "bundle": "cs_news",
+      "label": "News item",
+      "pages": true,
+      "fields": {
+        "published_on": {
+          "type": "datetime",
+          "label": "Published on",
+          "cardinality": 1,
+          "required": false,
+          "populated": 0
+        }
+      }
+    },
+    {
+      "type": "text",
+      "entity_type": "paragraph",
+      "bundle": "text",
+      "label": "Text",
+      "pages": false,
+      "fields": {
+        "body": {
+          "type": "text_long",
+          "label": "Body",
+          "cardinality": 1,
+          "required": false,
+          "populated": 5
+        }
+      }
+    },
+    {
+      "type": "commonspot-faq",
+      "entity_type": "paragraph",
+      "bundle": "faq",
+      "label": "FAQ",
+      "pages": false,
+      "fields": {
+        "question": {
+          "type": "string",
+          "label": "Question",
+          "cardinality": 1,
+          "required": true,
+          "populated": 3
+        },
+        "answer": {
+          "type": "text_long",
+          "label": "Answer",
+          "cardinality": 1,
+          "required": false,
+          "populated": 3
+        }
+      }
+    },
+    {
+      "type": "columns",
+      "entity_type": "paragraph",
+      "bundle": "columns",
+      "label": "Columns",
+      "pages": false,
+      "fields": {
+        "left": {
+          "type": "paragraphs",
+          "label": "Left",
+          "cardinality": -1,
+          "target_bundles": [
+            "text",
+            "image"
+          ],
+          "populated": 1
+        },
+        "right": {
+          "type": "paragraphs",
+          "label": "Right",
+          "cardinality": -1,
+          "target_bundles": [
+            "text",
+            "image"
+          ],
+          "populated": 1
+        }
+      }
+    },
+    {
+      "type": "image",
+      "entity_type": "paragraph",
+      "bundle": "picture",
+      "label": "Picture",
+      "pages": false,
+      "fields": {
+        "image": {
+          "type": "image",
+          "label": "Image",
+          "cardinality": 1,
+          "required": true,
+          "populated": 2
+        },
+        "caption": {
+          "type": "string",
+          "label": "Caption",
+          "cardinality": 1,
+          "required": false,
+          "populated": 1
+        }
+      }
+    },
+    {
+      "type": "commonspot-map",
+      "entity_type": "paragraph",
+      "bundle": "map",
+      "label": "Map",
+      "pages": false,
+      "fields": {
+        "location": {
+          "type": "geofield",
+          "label": "Location",
+          "cardinality": 1,
+          "required": false,
+          "populated": 1,
+          "toadshade": "$raw"
+        },
+        "zoom": {
+          "type": "integer",
+          "label": "Zoom",
+          "cardinality": 1,
+          "required": false,
+          "populated": 1
+        }
+      }
+    }
+  ]
+}

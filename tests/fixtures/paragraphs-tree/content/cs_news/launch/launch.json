@@ -1,0 +1,30 @@
+{
+  "toadshade": "0.2",
+  "slug": "launch",
+  "type": "cs_news",
+  "title": "We launched",
+  "alias": "/news/launch",
+  "components": [
+    {
+      "id": "s1",
+      "type": "text",
+      "props": {
+        "body_html": "<p>We launched the new site.</p>",
+        "format": "html"
+      }
+    },
+    {
+      "id": "s2",
+      "type": "commonspot-faq",
+      "props": {
+        "question": "When?",
+        "answer_html": "<p>Today.</p>"
+      }
+    }
+  ],
+  "meta": {
+    "source": "commonspot:page/201",
+    "status": 1,
+    "created": "2024-06-01T09:00:00+00:00"
+  }
+}
