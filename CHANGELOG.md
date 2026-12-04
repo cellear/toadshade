@@ -1,8 +1,5 @@
 # Changelog
 
-<<<<<<< HEAD
-## Unreleased — 0.2 implemented in code (2026-12-03)
-=======
 ## Unreleased — Drupal destination: Paragraphs and generated config (2026-12-03)
 
 `toadshade-to-default-content` can now carry a page's component tree into
@@ -37,8 +34,7 @@ the content model it needs from the tree's `_site/schema.json`. Branch
   applies and `tests/fixtures/paragraphs-tree/` imports as 4 nodes with 14
   paragraphs (2 nested) and 2 files. Tests 256 → 274.
 
-## Unreleased — 0.2 draft (SPEC only, 2026-11-07)
->>>>>>> destinations/paragraphs
+## Unreleased — 0.2 implemented in code (2026-12-03)
 
 The code now writes what the 0.2 draft below describes, except where the
 "Still SPEC only" list says otherwise. Branch `layout/type-first`.
