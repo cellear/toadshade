@@ -421,5 +421,5 @@ def test_round_trip_through_wordpress_to_toadshade(tmp_path):
     gallery = next(c for c in hello if c["type"] == "wp-gallery")
     images = gallery["slots"]["inner_blocks"]
     assert [c["type"] for c in images] == ["wp-image", "wp-image"] and images[0]["props"]["image"]["$asset"].startswith("assets/")
-    assert (back / "hello" / "assets" / "flyer.png").read_bytes() == (TREE / "gigs/first-gig/assets/flyer.png").read_bytes()
+    assert (back / "content/post/hello/assets/flyer.png").read_bytes() == (TREE / "gigs/first-gig/assets/flyer.png").read_bytes()
     assert bundles["/"]["components"][0]["type"] == "page" and bundles["/markdown-only"]["meta"]["status"] == "draft"

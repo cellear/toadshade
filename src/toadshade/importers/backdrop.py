@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Iterator
 from urllib.parse import urlparse
 
+from .base import add_layout_argument, command_line
 from .drupal import (
     TEXT_TYPES,
     DrupalDatabase,
@@ -188,18 +189,52 @@ class BackdropDatabase(DrupalDatabase):
             settings = field.get("settings") or {}
             if storage_type == "entityreference":
                 target_type = settings.get("target_type")
+            target_bundles = None
+            if storage_type == "taxonomy_term_reference":
+                target_bundles = sorted({v.get("vocabulary") for v in (settings.get("allowed_values") or [])
+                                         if isinstance(v, dict) and v.get("vocabulary")}) or None
+            elif storage_type == "entityreference":
+                handler = (settings.get("handler_settings") or {}).get("target_bundles")
+                target_bundles = sorted(handler) if isinstance(handler, (dict, list)) else None
             definitions.append({
                 "name": name,
                 "type": field_type,
                 "storage_type": storage_type,
                 "label": instance.get("label") or name,
+                "description": instance.get("description") or None,
                 "cardinality": int(field.get("cardinality", 1)),
+                "required": bool(int(instance.get("required") or 0)),
                 "target_type": target_type,
+                "target_bundles": target_bundles,
+                "settings": settings if storage_type not in ("taxonomy_term_reference", "entityreference") else {},
                 "table": f"field_data_{name}",
                 "entity_type": entity_type,
                 "weight": float((instance.get("widget") or {}).get("weight") or 0),
             })
         return sorted(definitions, key=lambda d: (d["weight"], d["name"]))
+
+    def bundles_present(self, entity_type: str) -> list:
+        desc = self.descriptors.get(entity_type)
+        if not desc:
+            return []
+        if not desc["bundle"]:
+            return [entity_type] if self.optional_query(
+                f"SELECT 1 FROM {self.table(desc['base'])} LIMIT 1") else []
+        rows = self.optional_query(
+            f"SELECT DISTINCT {desc['bundle']} AS bundle FROM {self.table(desc['base'])} ORDER BY 1")
+        return [row["bundle"] for row in rows if row.get("bundle")]
+
+    def bundle_info(self, entity_type: str, bundle: str) -> dict:
+        prefixes = {"node": "node.type.", "taxonomy_term": "taxonomy.vocabulary."}
+        cfg = self.config(prefixes[entity_type] + bundle) if entity_type in prefixes else None
+        cfg = cfg if isinstance(cfg, dict) else {}
+        return {"label": cfg.get("name") or bundle.replace("_", " ").capitalize(),
+                "description": cfg.get("description") or None}
+
+    def populated(self, definition: dict, entity_type: str, bundle: str) -> int:
+        rows = self.field_rows(definition["table"], entity_type)
+        return sum(1 for entity_rows in rows.values()
+                   if any(r.get("bundle") == bundle for r in entity_rows))
 
     def field_rows(self, table: str, entity_type: str = "") -> dict:
         """Live rows of one field table for one entity type, by entity id."""
@@ -479,12 +514,13 @@ class BackdropToToadshade(DrupalToToadshade):
     """One Backdrop node, term, or user, one bundle, filed by its URL alias."""
 
     name = "backdrop-to-toadshade"
+    system = "backdrop"
     database_class = BackdropDatabase
     builder_class = _BackdropBundleBuilder
     descriptors = ENTITY_TYPES
     source_prefix = "backdrop"
 
-    def __init__(self, source, content_root, config_dir=None, files_dir=None,
+    def __init__(self, source, root, config_dir=None, files_dir=None,
                  files_url=DEFAULT_FILES_URL, entity_types=DEFAULT_ENTITY_TYPES, **kwargs):
         prefix = kwargs.get("prefix", "")
         if isinstance(source, str):
@@ -494,8 +530,12 @@ class BackdropToToadshade(DrupalToToadshade):
             )
         elif not isinstance(source, BackdropDatabase):
             source = BackdropDatabase(source, config_dir, prefix)
-        super().__init__(source, content_root, files_dir=files_dir, files_url=files_url,
+        super().__init__(source, root, files_dir=files_dir, files_url=files_url,
                          entity_types=entity_types, **kwargs)
+
+    def source_info(self) -> dict:
+        core = self.db.config("system.core") or {}
+        return {"version": None, "name": core.get("site_name") if isinstance(core, dict) else None, "url": None}
 
 
 # --------------------------------------------------------------------------
@@ -511,9 +551,11 @@ def main(argv=None) -> int:
                "The active config directory is $config_directories['active'] in settings.php, "
                "usually files/config_<hash>/active.",
     )
-    parser.add_argument("content_root", help="directory to write bundles into")
+    parser.add_argument("root", metavar="ROOT",
+                        help="the tree root: bundles go under ROOT/content/, the manifest at ROOT/toadshade.json")
     parser.add_argument("--db", required=True,
                         help="mysql://user[:pass]@host[:port]/database, or sqlite:///file.db")
+    add_layout_argument(parser)
     parser.add_argument("--config-dir",
                         help="the active config directory; omit only if config is kept in the "
                              "database (config_active table)")
@@ -548,7 +590,8 @@ def main(argv=None) -> int:
 
     exporter = BackdropToToadshade(
         source=args.db,
-        content_root=args.content_root,
+        root=args.root,
+        layout=args.layout,
         config_dir=args.config_dir,
         files_dir=args.files_dir,
         private_dir=args.private_dir,
@@ -567,14 +610,16 @@ def main(argv=None) -> int:
     if exporter.db.config("system.core") is None:
         parser.error("no Backdrop configuration found (system.core.json); "
                      "pass --config-dir pointing at the active config directory")
+    exporter.command = command_line(parser.prog, argv)
 
     count = 0
     for path in exporter.export(render=not args.no_render):
         print(path)
         count += 1
 
-    print(f"\n{count} bundle(s) written to {Path(args.content_root)}, "
-          f"{exporter.attached_count} attached comment(s)", file=sys.stderr)
+    print(f"\n{count} bundle(s) written to {exporter.content_root}, "
+          f"{exporter.attached_count} attached comment(s); manifest at {exporter.root / 'toadshade.json'}",
+          file=sys.stderr)
     return 0
 
 

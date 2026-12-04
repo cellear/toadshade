@@ -9,7 +9,7 @@ from .render import render_bundle, render_html
 from .validate import Report, validate_bundle
 
 __version__ = "0.1.0"
-FORMAT_VERSION = "0.1"
+FORMAT_VERSION = "0.2"
 
 __all__ = [
     "Bundle",

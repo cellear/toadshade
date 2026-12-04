@@ -41,18 +41,29 @@ reusable, and the only design decision here worth copying.
 
 from __future__ import annotations
 
+import datetime as _dt
 import html
 import json
 import re
+import shlex
+import subprocess
+import sys
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Iterator
+from urllib.parse import urlsplit, urlunsplit
 
+from .. import __version__
 from ..render import render_bundle
+from ..tree import write_index
 from ..validate import IMAGE_SUFFIXES
 
-FORMAT_VERSION = "0.1"
+FORMAT_VERSION = "0.2"
+
+#: Where bundles sit under `content/` (SPEC §2): by content type, or
+#: mirroring the URL tree as 0.1 did.
+LAYOUTS = ("type", "url")
 
 
 @dataclass
@@ -62,6 +73,10 @@ class BundleDraft:
     slug: str
     title: str
     alias: str
+    #: The page's content type: a stable machine name (SPEC §3, "Vocabulary").
+    #: Hand-written bundles and sources with one kind of page use ``page``.
+    #: In the type-first layout this is also the folder under ``content/``.
+    type: str = "page"
     components: list = field(default_factory=list)
     #: ``{"assets/cover.jpg": b"...binary..."}`` — written verbatim.
     assets: dict = field(default_factory=dict)
@@ -75,31 +90,110 @@ class BundleDraft:
     #: tree, keyed by entity type: ``{"comment": [ {...}, ... ]}``. Each record
     #: has an ``id``; a threaded one names its ``parent`` and ``order``.
     attached: dict = field(default_factory=dict)
+    #: The alias of the page this one sits under, when the source has a
+    #: hierarchy (a WordPress ``post_parent``, a Wagtail tree parent, a term's
+    #: parent term). None when the page has no parent.
+    parent: str | None = None
+    #: Position among the pages that share ``parent``, lowest first. None
+    #: when the source has no notion of sibling order.
+    order: int | None = None
 
     def to_json(self) -> dict:
         data = {
             "toadshade": FORMAT_VERSION,
             "slug": self.slug,
+            "type": self.type or "page",
             "title": self.title,
             "alias": self.alias,
-            "components": self.components,
         }
+        if self.parent is not None:
+            data["parent"] = self.parent
+        if self.order is not None:
+            data["order"] = self.order
         if self.meta:
             data["meta"] = self.meta
+        data["components"] = self.components
         if self.attached:
             data["attached"] = self.attached
         return data
 
 
+class Gaps:
+    """The manifest's machine-readable table of what did not travel cleanly
+    (SPEC §7a). One row per (kind, what, where); `add()` counts occurrences.
+
+    Kinds the SPEC names: ``field-type-passthrough`` (a field written as
+    ``$raw``), ``entity-type-skipped``, ``not-exported``, ``unresolved-asset``,
+    ``sanitized``, ``embed-raw``. A new kind is allowed; the ``note`` is what
+    a reader who does not know the kind falls back on."""
+
+    def __init__(self):
+        self._rows: dict = {}
+
+    def add(self, kind: str, what: str, where: str | None = None, note: str | None = None,
+            count: int = 1) -> None:
+        key = (kind, str(what), where)
+        row = self._rows.setdefault(key, {"kind": kind, "what": str(what), "count": 0,
+                                          "where": where, "note": note})
+        row["count"] += count
+        if note and not row["note"]:
+            row["note"] = note
+
+    def rows(self) -> list:
+        return [dict(self._rows[key]) for key in sorted(self._rows, key=lambda k: (k[0], k[1], k[2] or ""))]
+
+    def __len__(self) -> int:
+        return len(self._rows)
+
+    def __bool__(self) -> bool:
+        return bool(self._rows)
+
+
 class Exporter:
-    """Subclass this, implement `fetch` and `to_bundle`, get an exporter."""
+    """Subclass this, implement `fetch` and `to_bundle`, get an exporter.
+
+    An exporter writes a **tree** (SPEC §7a): bundles under ``root/content/``,
+    the manifest ``root/toadshade.json`` and the derived ``root/index.json``
+    at the end of the run, and whatever belongs in ``root/_site/`` (the
+    source's ``schema.json`` when the exporter can produce one).
+    """
 
     #: Distribution name, by convention `{source}-to-toadshade`.
     name = "x-to-toadshade"
+    #: The manifest's `source.system`: the short name of what was read
+    #: (`drupal`, `wordpress`, `apple-notes`, `hand-written`).
+    system = "x"
 
-    def __init__(self, source, content_root):
+    def __init__(self, source, root=None, layout: str = "type", *, content_root=None):
+        if root is None:
+            root = content_root   # the 0.1 keyword; it now names the tree root
+        if root is None:
+            raise TypeError("Exporter needs a root directory to write the tree into")
+        if layout not in LAYOUTS:
+            raise ValueError(f"layout must be one of {', '.join(LAYOUTS)}, not {layout!r}")
         self.source = source
-        self.content_root = Path(content_root)
+        #: The tree root: `toadshade.json`, `index.json`, `content/`, `_site/`.
+        self.root = Path(root)
+        self.layout = layout
+        #: The command line that produced the tree, secrets removed, for the
+        #: manifest. `main()` sets it; a Python caller may leave it None.
+        self.command: str | None = None
+        self.gaps = Gaps()
+        #: Bundle directories written this run, in order.
+        self.written: list = []
+        #: Files under `_site/` other than `schema.json` and `entities/`, as
+        #: paths relative to the tree root, for the manifest's `site.other`.
+        self.site_other: list = []
+        #: `_site/entities/<type>/<bundle>.json` record counts, when written.
+        self.site_entities: dict = {}
+
+    @property
+    def content_root(self) -> Path:
+        return self.root / "content"
+
+    @property
+    def site_dir(self) -> Path:
+        return self.root / "_site"
 
     # -- implement these --------------------------------------------------
 
@@ -111,19 +205,83 @@ class Exporter:
         """Turn one raw record into a draft. Return None to skip it."""
         raise NotImplementedError
 
+    # -- override these when the source can say more ------------------------
+
+    def source_info(self) -> dict:
+        """`version`, `name`, `url` of the source site, as far as known."""
+        return {}
+
+    def snapshot_info(self) -> dict:
+        """When the data was taken and from what: a dump's date, a file's
+        mtime, a live database. Default: the source path's mtime, if it is
+        a file."""
+        info: dict = {"taken": None, "description": None}
+        candidate = self.source if isinstance(self.source, (str, Path)) else None
+        if candidate is not None:
+            path = Path(str(candidate))
+            if path.exists():
+                taken = _dt.datetime.fromtimestamp(path.stat().st_mtime, _dt.timezone.utc)
+                info["taken"] = taken.isoformat(timespec="seconds")
+                info["description"] = f"{path.name} (file modification time)"
+        return info
+
+    def flags(self) -> dict:
+        """The options that changed what was exported, as the exporter names
+        them. Free-form; each exporter documents its own."""
+        return {}
+
+    def schema(self) -> dict | None:
+        """The source's content model in the `_site/schema.json` shape (SPEC
+        §7a), or None when the exporter cannot read one. `schema_document()`
+        wraps the `types` list this returns with the format header."""
+        return None
+
     # -- provided ---------------------------------------------------------
 
     def export(self, render: bool = True) -> Iterator[Path]:
-        """Run the whole pipeline, yielding each bundle directory written."""
+        """Run the whole pipeline, yielding each bundle directory written,
+        then write the tree-level files (manifest, index, `_site/`)."""
         for record in self.fetch():
             draft = self.to_bundle(record)
             if draft is not None:
                 yield self.write(draft, render=render)
+        self.finish()
+
+    def place(self, alias: str, entity_type: str = "", bundle: str = "", type: str = "") -> tuple:
+        """Alias to (directory, slug) under `content/`, by `self.layout`."""
+        return self.placement.place(alias, entity_type, bundle, type=type)
+
+    @property
+    def placement(self):
+        """The placement rule for this layout. Exporters whose pages have real
+        URLs override `placement_paths()` (and `sections`) so the URL layout
+        knows the parents before the first page is placed."""
+        cached = getattr(self, "_placement", None)
+        if cached is None:
+            cached = self._placement = self.make_placement(self.placement_paths)
+        return cached
+
+    def placement_paths(self) -> list:
+        """Every alias and system path that will hold a bundle (URL layout
+        only). Default: none known in advance."""
+        return []
+
+    def make_placement(self, paths, sections=None):
+        """`TypePlacement` for the type-first layout, `AliasPlacement` for the
+        URL layout. `sections` is a URL-layout concern and is ignored by the
+        type-first layout."""
+        if self.layout == "url":
+            return AliasPlacement(paths, sections if sections is not None else getattr(self, "sections", None))
+        return TypePlacement()
 
     def write(self, draft: BundleDraft, render: bool = True) -> Path:
         directory = draft.directory
         if directory is None:
-            directory = draft.alias.strip("/").rsplit("/", 1)[0] if "/" in draft.alias.strip("/") else ""
+            if self.layout == "url":
+                stripped = draft.alias.strip("/")
+                directory = stripped.rsplit("/", 1)[0] if "/" in stripped else ""
+            else:
+                directory = type_slug(draft.type or "page", fallback="page")
 
         target = self.content_root / directory / draft.slug
         target.mkdir(parents=True, exist_ok=True)
@@ -146,7 +304,111 @@ class Exporter:
 
         if render:
             render_bundle(target)
+        self.written.append(target)
         return target
+
+    def finish(self) -> dict:
+        """Write the tree-level files once the bundles are on disk: the
+        schema (if any) under `_site/`, the manifest, and the index. Returns
+        the manifest. Called by `export()`; call it yourself if you drive
+        `write()` directly."""
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.content_root.mkdir(parents=True, exist_ok=True)
+        schema = self.schema_document()
+        if schema is not None:
+            self.site_dir.mkdir(parents=True, exist_ok=True)
+            _write_json(self.site_dir / "schema.json", schema)
+        manifest = self.manifest(schema_written=schema is not None)
+        _write_json(self.root / "toadshade.json", manifest)
+        write_index(self.root)
+        return manifest
+
+    def schema_document(self) -> dict | None:
+        types = self.schema()
+        if types is None:
+            return None
+        source = self.source_info()
+        described = " ".join(str(v) for v in (self.system, source.get("version"), source.get("name")) if v)
+        return {
+            "toadshade": FORMAT_VERSION,
+            "generated": _now(),
+            "source": described,
+            "types": types,
+        }
+
+    def manifest(self, schema_written: bool = False) -> dict:
+        """The `toadshade.json` document (SPEC §7a)."""
+        return {
+            "toadshade": FORMAT_VERSION,
+            "exported": _now(),
+            "source": {"system": self.system, **self.source_info()},
+            "snapshot": self.snapshot_info(),
+            "exporter": {"name": self.name, "version": __version__, "commit": git_commit()},
+            "command": self.command,
+            "layout": self.layout,
+            "flags": self.flags(),
+            "site": {
+                "schema": "_site/schema.json" if schema_written else None,
+                "entities": dict(self.site_entities),
+                "other": list(self.site_other),
+            },
+            "gaps": self.gaps.rows(),
+        }
+
+
+def _now() -> str:
+    return _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")
+
+
+def _write_json(path: Path, data) -> None:
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def git_commit():
+    """The short commit of the exporter code, when it runs from a checkout;
+    None from an installed wheel or without git."""
+    here = Path(__file__).resolve().parent
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(here), "rev-parse", "--short", "HEAD"],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    commit = result.stdout.strip()
+    return commit if result.returncode == 0 and commit else None
+
+
+# --------------------------------------------------------------------------
+# Command-line plumbing shared by the exporters' `main()` functions
+# --------------------------------------------------------------------------
+
+
+def add_layout_argument(parser) -> None:
+    parser.add_argument(
+        "--layout", choices=LAYOUTS, default="type",
+        help="where bundles sit under content/: by content type (default) or mirroring the URL tree",
+    )
+
+
+def redact_url(text: str) -> str:
+    """A URL with its password replaced by `***`; anything else unchanged."""
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        return text
+    if not parts.scheme or "@" not in parts.netloc or ":" not in parts.netloc.split("@", 1)[0]:
+        return text
+    userinfo, host = parts.netloc.rsplit("@", 1)
+    user = userinfo.split(":", 1)[0]
+    return urlunsplit((parts.scheme, f"{user}:***@{host}", parts.path, parts.query, parts.fragment))
+
+
+def command_line(prog: str, argv=None) -> str:
+    """The command that is running, as one line, with URL passwords removed,
+    for the manifest's `command`."""
+    args = list(sys.argv[1:] if argv is None else argv)
+    return " ".join([prog] + [shlex.quote(redact_url(str(a))) for a in args])
 
 
 # --------------------------------------------------------------------------
@@ -161,6 +423,21 @@ def slugify(text: str, fallback: str = "note") -> str:
     slug = SLUG_STRIP.sub("-", ascii_only).strip("-")
     slug = re.sub(r"-{2,}", "-", slug)
     return (slug or fallback)[:60].strip("-") or fallback
+
+
+TYPE_STRIP = re.compile(r"[^a-z0-9_]+")
+
+
+def type_slug(text: str, fallback: str = "page") -> str:
+    """A content type's machine name as a folder name: lowercase ASCII,
+    underscores kept (`taxonomy_term-tags`, `media-remote_video`), so the
+    bundle's `type` matches the component type names the exporters already
+    write and the folder under `content/` matches both."""
+    normalized = unicodedata.normalize("NFKD", text or "")
+    ascii_only = normalized.encode("ascii", "ignore").decode("ascii").lower()
+    name = TYPE_STRIP.sub("-", ascii_only).strip("-")
+    name = re.sub(r"-{2,}", "-", name)
+    return name or fallback
 
 
 class AliasPlacement:
@@ -190,8 +467,9 @@ class AliasPlacement:
         self._parents = None
         self._placed: set = set()
 
-    def place(self, alias: str, entity_type: str = "", bundle: str = "") -> tuple:
-        """Alias to (directory, slug)."""
+    def place(self, alias: str, entity_type: str = "", bundle: str = "", type: str = "") -> tuple:
+        """Alias to (directory, slug). `type` is accepted so both placements
+        share one call shape; the URL layout does not use it."""
         segments = [slugify(s, fallback="page") for s in alias.strip("/").split("/") if s]
         is_parent = bool(segments) and tuple(segments) in self.parents()
         if not segments:
@@ -225,6 +503,34 @@ class AliasPlacement:
         """The section folder for `node.session` or plain `session`, as parts."""
         folder = self.sections.get(f"{entity_type}.{bundle}") or self.sections.get(bundle) or ""
         return [slugify(part, fallback="section") for part in folder.split("/") if part]
+
+
+class TypePlacement:
+    """Where a page lands in the type-first layout (SPEC §2, the default):
+    `content/<type>/<slug>/`.
+
+    - The folder is the bundle's `type`, slugified.
+    - The slug is the alias's last segment, slugified; the front page `/`
+      becomes `home`.
+    - Two pages of one type whose aliases end the same way get `-2`, `-3`.
+    - Hierarchy and sibling order are facts about the page (`parent`,
+      `order` in its JSON), so nothing about them is read off the folder.
+    """
+
+    def __init__(self):
+        self._placed: set = set()
+
+    def place(self, alias: str, entity_type: str = "", bundle: str = "", type: str = "") -> tuple:
+        """Alias to (directory, slug)."""
+        folder = type_slug(type or bundle or "page", fallback="page")
+        segments = [s for s in alias.strip("/").split("/") if s]
+        base = slugify(segments[-1], fallback="page") if segments else "home"
+        slug, n = base, 2
+        while (folder, slug) in self._placed:
+            slug = f"{base}-{n}"
+            n += 1
+        self._placed.add((folder, slug))
+        return folder, slug
 
 
 def format_value(value) -> list:

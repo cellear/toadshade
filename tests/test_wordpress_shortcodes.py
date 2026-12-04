@@ -32,9 +32,10 @@ UPLOADS = FIXTURES / "wordpress-uploads"
 
 @pytest.fixture
 def root(tmp_path):
-    content = tmp_path / "content"
-    list(WordPressToToadshade(WXR, content, uploads_dir=UPLOADS, front_page=3712).export())
-    return content
+    """The content root of a URL-layout export; see test_drupal.py."""
+    tree = tmp_path / "tree"
+    list(WordPressToToadshade(WXR, tree, uploads_dir=UPLOADS, front_page=3712, layout="url").export())
+    return tree / "content"
 
 
 def bundle(root, relative) -> dict:
@@ -217,8 +218,8 @@ def test_component_ids_unique_and_markdown_joins(root):
 
 
 def test_without_uploads_dir_attributes_are_left_alone(tmp_path):
-    root = tmp_path / "content"
-    list(WordPressToToadshade(WXR, root).export(render=False))
+    root = tmp_path / "tree" / "content"
+    list(WordPressToToadshade(WXR, tmp_path / "tree", layout="url").export(render=False))
     hero_row = bundle(root, "front-page")["components"][1]
     assert hero_row["props"]["background_image_url"] == "https://agency.example.com/wp-content/uploads/2025/03/pier.png"
     image = bundle(root, "sample-page")["components"][2]
@@ -236,18 +237,19 @@ def test_ids_option_selects_items(tmp_path):
 
 def test_skip_postmeta_prefixes(tmp_path):
     kept = tmp_path / "kept"
-    list(WordPressToToadshade(WXR, kept, ids=[3712]).export(render=False))
-    assert bundle(kept, "front-page")["meta"]["postmeta"] == {"ut_page_type": "page"}, \
+    list(WordPressToToadshade(WXR, kept, ids=[3712], layout="url").export(render=False))
+    assert bundle(kept, "content/front-page")["meta"]["postmeta"] == {"ut_page_type": "page"}, \
         "underscore keys are always internal; a theme's keys are kept by default"
     skipped = tmp_path / "skipped"
-    list(WordPressToToadshade(WXR, skipped, ids=[3712], skip_postmeta=["ut_"]).export(render=False))
-    assert "postmeta" not in bundle(skipped, "front-page")["meta"]
+    list(WordPressToToadshade(WXR, skipped, ids=[3712], skip_postmeta=["ut_"], layout="url").export(render=False))
+    assert "postmeta" not in bundle(skipped, "content/front-page")["meta"]
 
 
 def test_cli_front_page_and_ids(tmp_path):
-    root = tmp_path / "content"
-    assert main([str(root), str(WXR), "--uploads-dir", str(UPLOADS), "--front-page", "3712",
-                 "--ids", "3712,53", "--skip-postmeta", "ut_,slide_template", "--no-render"]) == 0
+    root = tmp_path / "tree" / "content"
+    assert main([str(tmp_path / "tree"), str(WXR), "--uploads-dir", str(UPLOADS), "--front-page", "3712",
+                 "--ids", "3712,53", "--skip-postmeta", "ut_,slide_template", "--layout", "url",
+                 "--no-render"]) == 0
     assert "postmeta" not in bundle(root, "home")["meta"]
     assert (root / "home/home.json").exists() and (root / "services/services.json").exists()
     assert len(list(find_bundles(root))) == 2

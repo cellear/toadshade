@@ -61,7 +61,93 @@ for path in MyThingToToadshade(source="export.zip", content_root="content").expo
 ```
 
 `export()` calls `fetch()`, passes each record through `to_bundle()`, writes
-the JSON, the Markdown, and the assets, and renders the HTML preview.
+the JSON, the Markdown, and the assets, and renders the HTML preview. When the
+records run out it calls `finish()`, which writes the tree-level files (next
+section).
+
+### The tree, the layout, and the manifest (0.2, added 2026-12-03)
+
+An exporter writes a **tree** (SPEC §7a), not a bare directory of bundles. The
+positional argument of every `X-to-toadshade` command is the tree root
+(`TOADSHADE/` in the October exports):
+
+```
+TOADSHADE/
+├── toadshade.json          manifest, written once at the end of the run
+├── index.json              derived listing (path, slug, alias, title, type, parent, order, hash)
+├── content/<type>/<slug>/  the bundles
+└── _site/schema.json       the source's content model, when the exporter has one
+```
+
+`Exporter(source, root, layout="type")`; `self.content_root` is `root/content`
+and `self.site_dir` is `root/_site`. The 0.1 keyword `content_root=` is still
+accepted and now names the tree root.
+
+**Layout.** `--layout type` (default) files `content/<type>/<slug>/`:
+`TypePlacement` takes the bundle's `type` as the folder and the alias's last
+segment, slugified, as the slug (`/` → `home`; `-2`, `-3` when two pages of
+one type end the same way). `--layout url` is 0.1's `AliasPlacement`
+unchanged: directories mirror the URL, a parent page moves one level down
+(`about/about/`), `--sections` gathers flat URLs under a folder. `sections`
+is a URL-layout option only. An exporter calls
+`self.place(alias, entity_type, bundle, type=…)` and gets `(directory, slug)`
+for whichever layout is on; it overrides `placement_paths()` so the URL layout
+knows the parents in advance.
+
+**`type`.** Each exporter fills `BundleDraft.type` from what it knows:
+
+| Exporter | `type` |
+|---|---|
+| Drupal, Backdrop | a node's bundle (`article`, `meeting`); `user`; otherwise `{entity_type}-{bundle}` (`taxonomy_term-tags`, `media-image`), the same word the component type uses |
+| WordPress | `post_type` (`post`, `page`, `trail`) |
+| Wagtail | the `--types` name, else the model without its `page` suffix |
+| Pelican | `article` or `page` |
+| Apple Notes | `page` |
+
+`type_slug()` keeps underscores, so a type name is the source's machine name
+lowercased, not a URL slug.
+
+**`parent` and `order`.** The parent page's alias and the page's position
+among siblings, where the source has them: WordPress `post_parent` (when the
+parent is in the export) and `menu_order` (for pages, and for anything with a
+parent or a non-zero value); the Wagtail tree (parent `url_path` → alias,
+1-based position in tree order; the site root has no parent); a Drupal or
+Backdrop term's parent term and `weight`. Nodes have no hierarchy in Drupal
+and get neither.
+
+**The manifest.** `Exporter.manifest()` builds `toadshade.json` from hooks an
+exporter overrides: `system` (the short source name), `source_info()`
+(version, name, url), `snapshot_info()` (default: the source file's mtime),
+`flags()`. `main()` sets `exporter.command` with `command_line(prog, argv)`,
+which removes URL passwords. Gaps go through `self.gaps.add(kind, what,
+where=None, note=None, count=1)` and come out as the SPEC's table: today
+`unresolved-asset` (all file-copying exporters), `entity-type-skipped`
+(Drupal family, WordPress internal types), `not-exported` (Pelican non-Markdown
+files, WordPress comments), `field-type-passthrough` (Drupal `$raw`, below).
+
+**`$raw`.** The Drupal builder passes a field type it has no rule for through
+as `{"$raw": {"type": …, "values": [...]}}` when its values have columns
+other than `value` (`geofield`, `address`); single-column types and the known
+multi-column ones (`SCALAR_TYPES`: `smartdate`, `daterange`, Backdrop dates)
+keep their rules. Each such type is one gaps row and is marked
+`"toadshade": "$raw"` in `schema.json`.
+
+**`_site/schema.json`.** `Exporter.schema()` returns the `types` list or
+None; the base wraps it with the header. The Drupal family implements it: one
+entry per entity type and bundle present in the database (exported or not),
+`label`/`description` from the bundle's config entity when there is one,
+`pages` (exported as bundles?), `fields` with `type`, `label`, `cardinality`,
+`required`, `target_type`, `target_bundles`, `allowed_values`, `populated`
+(entities of that bundle carrying the field, from the rows the export already
+read), and `attached_to` on comment types. Other exporters return None for
+now.
+
+**Tools.** `toadshade validate|render|list|index|status` take a tree root, a
+bare bundle directory, or one bundle (`tree.locate()`). `validate` adds the
+tree checks (duplicate alias, directory vs alias under the manifest's layout,
+unresolved `parent`); `index` regenerates `index.json`; `status` diffs it
+against the bundles and exits 1 on drift; `render` refreshes the index in a
+tree.
 
 ### Rules
 
@@ -273,30 +359,36 @@ not the exporter's.
 
 ### Where bundles land
 
-Bundles are filed by path alias. A page with no alias uses its system path
-(`node/5/`), and the front page becomes `home/`. Bundles never nest, so a
-page whose alias is also a parent moves one level down: `/about` is written
-to `about/about/`, next to `about/team/`. Aliases that slugify to the same
-name get `-2`, `-3`.
+By default (`--layout type`) bundles are filed by content type:
+`content/article/spring-bloom-report/`, `content/taxonomy_term-tags/ferns/`,
+`content/user/ranger-jo/`. The slug is the alias's last segment; a page with
+no alias gets its id (`content/article/5/`), the front page `home`. Two
+pages of one type with the same tail get `-2`, `-3`.
+
+With `--layout url` bundles are filed by path alias as 0.1 did. A page with no
+alias uses its system path (`node/5/`), and the front page becomes `home/`.
+Bundles never nest, so a page whose alias is also a parent moves one level
+down: `/about` is written to `about/about/`, next to `about/team/`. Aliases
+that slugify to the same name get `-2`, `-3`.
 
 Many Drupal sites have flat URLs: Pathauto's `/[node:title]` puts every node
-at the top level. `--sections session=meetings,person=people` files each
-one-level alias under its bundle's folder, e.g. `/matt-glaman` goes to
-`people/matt-glaman/`. Use `node.session=…` to name the entity type too. The
-JSON `alias` stays the real URL, and pages with a real hierarchy keep it.
+at the top level. In the URL layout, `--sections session=meetings,person=people`
+files each one-level alias under its bundle's folder, e.g. `/matt-glaman` goes
+to `people/matt-glaman/`. Use `node.session=…` to name the entity type too.
+The JSON `alias` stays the real URL, and pages with a real hierarchy keep it.
 
 ### Running it
 
 ```bash
 pip install "toadshade[drupal]"      # PyMySQL, for MySQL/MariaDB
-drupal-to-toadshade content/ \
+drupal-to-toadshade TOADSHADE/ \
     --db mysql://drupal@127.0.0.1:3306/drupal \
     --files-dir ~/Sites/mysite/web/sites/default/files
 # password in the URL, or in DRUPAL_DB_PASSWORD
 
 # useful flags
---entity-types node,taxonomy_term,user   --bundles article,page
---sections session=meetings,person=people
+--layout type|url   --entity-types node,taxonomy_term,user   --bundles article,page
+--sections session=meetings,person=people      # URL layout only
 --prefix drupal_   --private-dir …   --stop-after 20   --no-render
 ```
 
@@ -478,7 +570,7 @@ component with a body slot and an images slot used to have two "1.1"s.
 
 ```bash
 pip install "toadshade[backdrop]"      # PyMySQL, for MySQL/MariaDB
-backdrop-to-toadshade content/ \
+backdrop-to-toadshade TOADSHADE/ \
     --db mysql://backdrop@127.0.0.1:3306/backdrop \
     --config-dir ~/Sites/mysite/files/config_abc123/active \
     --files-dir ~/Sites/mysite/files
@@ -579,7 +671,10 @@ status in `meta`.
 ### Where bundles land
 
 The alias is the path of the item's `<link>` (its permalink), relative to the
-blog's base path. Placement uses `base.AliasPlacement`, the rules the Drupal
+blog's base path. By default bundles are filed by post type
+(`content/page/team/`, `content/post/spring-bloom-report/`); the bundle's
+`parent` is the `post_parent` page's alias and `order` its `menu_order`. With
+`--layout url` placement uses `base.AliasPlacement`, the rules the Drupal
 exporter uses: parents move one level down, collisions get `-2`, and
 `--sections post=blog` files one-level permalinks under a folder. Date-based
 permalinks (`/2026/03/14/slug`) are a real hierarchy and are kept.
@@ -609,9 +704,9 @@ page's real structure, and the thing the previous version flattened into one
 ### Running it
 
 ```bash
-wordpress-to-toadshade content/ export.xml \
+wordpress-to-toadshade TOADSHADE/ export.xml \
     --uploads-dir ~/Sites/mysite/wp-content/uploads \
-    --sections post=blog  --post-types post,page  --stop-after 20  --no-render \
+    --layout url --sections post=blog  --post-types post,page  --stop-after 20  --no-render \
     --front-page 3712  --ids 3712,53  --skip-postmeta ut_,slide_template
 ```
 
@@ -700,9 +795,11 @@ settings it honours.
 
 Drafts and hidden content are exported with their status in `meta`; a draft's
 alias is its `DRAFT_URL`, as Pelican would publish it. Bundles are filed by
-URL with `base.AliasPlacement`, so `{category}/{slug}/` gives a real tree and
-`--sections page=pages` gathers flat page URLs. A trailing `.html` is kept in
-the alias but dropped from the directory name (`/foo.html` → `foo/`).
+kind (`content/article/`, `content/page/`) by default; with `--layout url`
+they follow the URL through `base.AliasPlacement`, so `{category}/{slug}/`
+gives a real tree and `--sections page=pages` gathers flat page URLs. A
+trailing `.html` is kept in the alias but dropped from the directory name
+(`/foo.html` → `foo/`).
 
 
 ---
@@ -750,9 +847,9 @@ The entry component is typed by the model name without its `page` suffix
 ### Running it
 
 ```bash
-pelican-to-toadshade content/ ~/Sites/mysite            # reads mysite/pelicanconf.py
-pelican-to-toadshade content/ ~/Sites/mysite --settings publishconf.py \
-    --kinds article --sections page=pages --stop-after 20 --no-render --no-git
+pelican-to-toadshade TOADSHADE/ ~/Sites/mysite            # reads mysite/pelicanconf.py
+pelican-to-toadshade TOADSHADE/ ~/Sites/mysite --settings publishconf.py \
+    --kinds article --layout url --sections page=pages --stop-after 20 --no-render --no-git
 pip install "toadshade[pelican]"                        # adds body_html
 ```
 
@@ -774,12 +871,12 @@ under a second with 0 errors and 0 warnings.
 - Pelican plugins that add metadata or rewrite content at build time.
 - `Summary` stays Markdown rather than Pelican's rendered HTML.
 
-wagtail-to-toadshade content/ --db sqlite:///db.sqlite3 --media-dir media/
+wagtail-to-toadshade TOADSHADE/ --db sqlite:///db.sqlite3 --media-dir media/
 # useful flags
 --types sectionindexpage=section-index,standardpage=standard-page
 --models postpage,standardpage   --include-unpublished   --image-table myapp_customimage
---sections post=blog   --stop-after 5   --no-render
---site-dir _site     # JSON sidecars for what no bundle holds (below)
+--layout url --sections post=blog   --stop-after 5   --no-render
+--site-dir [DIR]     # JSON sidecars for what no bundle holds (below); TOADSHADE/_site/ by default
 # Postgres (untested so far): pip install "toadshade[wagtail]"
 --db postgresql://user:pass@host/db      # or WAGTAIL_DB_PASSWORD
 ```
@@ -805,7 +902,11 @@ an `$asset` cannot carry, `in_bundles` per image, and the files under
 and `revisions/<page_id>-<slug>.json` (every page's history with StreamField
 JSON parsed, flagged `is_live` / `is_latest`). Things that exist only in code
 (templates, settings, URL patterns) cannot be read from a database; the WRO
-export describes them in a hand-written `_site/code.json`.
+export describes them in a hand-written `_site/code.json`. Since 0.2 the
+sidecars are written by `finish()` before the manifest, so `toadshade.json`
+lists them under `site.other`; `--site-dir` with no value means the tree's
+own `_site/`. Wagtail pages carry `parent` (the parent page's alias) and
+`order` (position among siblings in tree order).
 
 ### What it does not do (yet)
 
@@ -819,4 +920,4 @@ export describes them in a hand-written `_site/code.json`.
 - Snippets, documents as page fields, and `wagtail.contrib.settings` are read
   only where a page's own table references them.
 
-Last updated: 2026-11-08 by claude (attached comments, Drupal and Backdrop)
+Last updated: 2026-12-03 by claude (0.2 tree: layout, type/parent/order, manifest, index, schema.json)

@@ -44,9 +44,10 @@ def db(connection):
 
 @pytest.fixture
 def root(tmp_path, connection):
-    content = tmp_path / "content"
-    list(BackdropToToadshade(connection, content, config_dir=CONFIG, files_dir=FILES).export())
-    return content
+    """The content root of a URL-layout export; see test_drupal.py."""
+    tree = tmp_path / "tree"
+    list(BackdropToToadshade(connection, tree, config_dir=CONFIG, files_dir=FILES, layout="url").export())
+    return tree / "content"
 
 
 def walk(component):
@@ -176,9 +177,9 @@ def test_tree_follows_aliases_without_nesting_bundles(root):
 
 
 def test_sections_file_flat_urls_under_a_folder(tmp_path, connection):
-    root = tmp_path / "content"
-    exporter = BackdropToToadshade(connection, root, config_dir=CONFIG, files_dir=FILES,
-                                   sections={"post": "blog", "node.page": "pages"})
+    root = tmp_path / "tree" / "content"
+    exporter = BackdropToToadshade(connection, tmp_path / "tree", config_dir=CONFIG, files_dir=FILES,
+                                   sections={"post": "blog", "node.page": "pages"}, layout="url")
     list(exporter.export(render=False))
     placed = {b.path.relative_to(root).as_posix() for b in find_bundles(root)}
     assert "blog/fern-walk" in placed
@@ -271,18 +272,18 @@ def test_users_picture_signature_roles_and_account_meta(root):
 
 
 def test_account_secrets_are_opt_in(tmp_path, connection):
-    root = tmp_path / "content"
-    list(BackdropToToadshade(connection, root, config_dir=CONFIG, entity_types=["user"],
-                             include_secrets=True).export(render=False))
+    root = tmp_path / "tree" / "content"
+    list(BackdropToToadshade(connection, tmp_path / "tree", config_dir=CONFIG, entity_types=["user"],
+                             include_secrets=True, layout="url").export(render=False))
     ranger = Bundle.load(root / "staff/ranger-jo").data
     assert ranger["meta"]["mail"] == "jo@example.org"
     assert ranger["meta"]["pass"].startswith("$S$")
 
 
 def test_active_users_only_skips_blocked_accounts(tmp_path, connection):
-    root = tmp_path / "content"
-    list(BackdropToToadshade(connection, root, config_dir=CONFIG, entity_types=["user"],
-                             active_users_only=True).export(render=False))
+    root = tmp_path / "tree" / "content"
+    list(BackdropToToadshade(connection, tmp_path / "tree", config_dir=CONFIG, entity_types=["user"],
+                             active_users_only=True, layout="url").export(render=False))
     assert {b.path.relative_to(root).as_posix() for b in find_bundles(root)} == {"user/1", "staff/ranger-jo"}
 
 
@@ -374,8 +375,8 @@ def test_filters_and_stop_after(tmp_path, connection):
 
 
 def test_without_files_dir_nothing_dangles(tmp_path, connection):
-    root = tmp_path / "content"
-    list(BackdropToToadshade(connection, root, config_dir=CONFIG).export(render=False))
+    root = tmp_path / "tree" / "content"
+    list(BackdropToToadshade(connection, tmp_path / "tree", config_dir=CONFIG, layout="url").export(render=False))
     for bundle in find_bundles(root):
         assert validate_bundle(bundle).ok
     image = page(root, "blog/spring-bloom-report")["slots"]["field_image"][0]["props"]
@@ -404,9 +405,9 @@ def test_cli_reads_a_sqlite_url(tmp_path, connection, capsys):
     connection.backup(disk)
     disk.close()
 
-    root = tmp_path / "content"
-    assert main([str(root), "--db", f"sqlite:///{database}", "--config-dir", str(CONFIG),
-                 "--files-dir", str(FILES), "--sections", "post=blog", "--no-render"]) == 0
+    root = tmp_path / "tree" / "content"
+    assert main([str(tmp_path / "tree"), "--db", f"sqlite:///{database}", "--config-dir", str(CONFIG),
+                 "--files-dir", str(FILES), "--sections", "post=blog", "--layout", "url", "--no-render"]) == 0
     assert len(list(find_bundles(root))) == 13
     data = json.loads((root / "blog/fern-walk/fern-walk.json").read_text())
     assert data["alias"] == "/fern-walk"
@@ -416,7 +417,7 @@ def test_cli_reads_a_sqlite_url(tmp_path, connection, capsys):
                  "--entity-types", "user", "--active-users-only", "--include-account-secrets",
                  "--no-render"]) == 0
     assert len(list(find_bundles(active))) == 2
-    assert "mail" in json.loads((active / "user/1/1.json").read_text())["meta"]
+    assert "mail" in json.loads((active / "content/user/1/1.json").read_text())["meta"]
 
     with pytest.raises(SystemExit):
         main([str(tmp_path / "x"), "--db", f"sqlite:///{database}", "--entity-types", "paragraph"])

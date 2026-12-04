@@ -52,7 +52,7 @@ from typing import Iterator
 from urllib.parse import unquote, urlparse
 
 from .. import __version__
-from .base import AliasPlacement, BundleDraft, Exporter, markdown_for, slugify
+from .base import BundleDraft, Exporter, add_layout_argument, command_line, markdown_for, slugify, type_slug
 from .drupal import _inside, html_to_markdown
 
 # --------------------------------------------------------------------------
@@ -550,6 +550,8 @@ class _WagtailBundleBuilder:
             props[name] = {"$asset": asset, "alt": alt}
         else:
             props[f"{name}_url"] = self.exporter.media_url(image.get("file", ""))
+            self.exporter.gaps.add("unresolved-asset", "image",
+                                   note=f"image file not found under --media-dir; written as {name}_url")
             if alt:
                 props[f"{name}_alt"] = alt
 
@@ -562,6 +564,8 @@ class _WagtailBundleBuilder:
             props[name] = {"$asset": asset, "title": document.get("title", "")}
         else:
             props[f"{name}_url"] = self.exporter.media_url(document.get("file", ""))
+            self.exporter.gaps.add("unresolved-asset", "document",
+                                   note=f"document file not found under --media-dir; written as {name}_url")
 
     # -- StreamField blocks -----------------------------------------------
 
@@ -735,14 +739,20 @@ def wagtail_markdown(draft: BundleDraft) -> str:
 
 
 class WagtailToToadshade(Exporter):
-    """One live page, one bundle, filed by its URL."""
+    """One live page, one bundle, filed by page model (or by its URL with
+    `--layout url`)."""
 
     name = "wagtail-to-toadshade"
+    system = "wagtail"
 
-    def __init__(self, source, content_root, media_dir=None, media_url="/media/", models=None,
+    def __init__(self, source, root, media_dir=None, media_url="/media/", models=None,
                  types=None, sections=None, include_unpublished=False, stop_after=None,
-                 image_table="wagtailimages_image"):
-        super().__init__(source, content_root)
+                 image_table="wagtailimages_image", layout="type", site_dir=None):
+        super().__init__(source, root, layout)
+        #: Where `write_site_sidecars` writes, when asked: a path, or True for
+        #: the tree's own `_site/`. None writes no sidecars.
+        self.sidecars = site_dir
+        self.image_table = image_table
         self.database = source if isinstance(source, WagtailDatabase) else WagtailDatabase(source, image_table)
         self.media_dir = Path(media_dir) if media_dir else None
         self._media_url = media_url.rstrip("/") + "/"
@@ -751,7 +761,7 @@ class WagtailToToadshade(Exporter):
         self.sections = dict(sections or {})
         self.include_unpublished = include_unpublished
         self.stop_after = stop_after
-        self._placement = None
+        self._sibling_order = None
         #: Image ids any exported page referenced; `write_site_sidecars` uses
         #: it to tell library images no page uses.
         self.used_images: set = set()
@@ -785,7 +795,9 @@ class WagtailToToadshade(Exporter):
             stream_fields[field] = [c["id"] for c in children]
             components.extend(children)
 
-        directory, slug = self.placement.place(page["alias"], page["app"], page["model"])
+        bundle_type = self.type_for(page)
+        directory, slug = self.place(page["alias"], page["app"], page["model"], type=bundle_type)
+        parent, order = self.hierarchy(page)
 
         site = self.database.site()
         meta = {
@@ -823,19 +835,77 @@ class WagtailToToadshade(Exporter):
             slug=slug,
             title=page["title"] or f"{page['model']} {page['id']}",
             alias=page["alias"],
+            type=type_slug(bundle_type, "page"),
             components=components,
             assets=builder.assets,
             meta=meta,
             directory=directory,
+            parent=parent,
+            order=order,
         )
         draft.markdown = wagtail_markdown(draft)
         return draft
 
-    @property
-    def placement(self) -> AliasPlacement:
-        if self._placement is None:
-            self._placement = AliasPlacement(self.database.page_aliases, self.sections)
-        return self._placement
+    def hierarchy(self, page: dict) -> tuple:
+        """(`parent`, `order`) from the materialized tree: the parent page's
+        alias (none for the site root, whose parent is Wagtail's invisible
+        root) and the page's 1-based position among its siblings in tree
+        order, which is the order Wagtail shows them in."""
+        if self._sibling_order is None:
+            self._sibling_order = {}
+            counters: dict = {}
+            for row in self.database.page_rows():
+                parent_path = row["path"][:-4]
+                counters[parent_path] = counters.get(parent_path, 0) + 1
+                self._sibling_order[row["id"]] = counters[parent_path]
+        parent = None
+        if page["depth"] > 2:
+            parent_url_path = page["url_path"].rstrip("/").rsplit("/", 1)[0] + "/"
+            parent = self.database.alias_for(parent_url_path)
+        return parent, self._sibling_order.get(page["id"])
+
+    def placement_paths(self) -> list:
+        return self.database.page_aliases()
+
+    # -- the tree: manifest and sidecars -----------------------------------
+
+    def source_info(self) -> dict:
+        site = self.database.site()
+        url = None
+        if site.get("hostname"):
+            port = site.get("port")
+            url = f"http{'s' if port == 443 else ''}://{site['hostname']}" + (
+                f":{port}" if port not in (None, 80, 443) else "")
+        return {"version": None, "name": site.get("site_name") or site.get("hostname") or None, "url": url}
+
+    def snapshot_info(self) -> dict:
+        return {"taken": None, "description": f"{self.system} database read live"}
+
+    def flags(self) -> dict:
+        return {
+            "models": sorted(self.models) if self.models else None,
+            "types": self.types or None,
+            "sections": self.sections or None,
+            "include_unpublished": self.include_unpublished,
+            "image_table": self.image_table,
+            "media_dir": self.media_dir is not None,
+            "site_dir": str(self.sidecars) if self.sidecars else None,
+            "stop_after": self.stop_after,
+        }
+
+    def finish(self) -> dict:
+        if self.sidecars:
+            target = self.site_dir if self.sidecars is True else Path(self.sidecars)
+            written = write_site_sidecars(self.database, target, self.media_dir, self.used_images)
+            self.sidecar_counts = written
+            for name in written:
+                path = target / name
+                try:
+                    relative = path.resolve().relative_to(self.root.resolve()).as_posix()
+                except ValueError:
+                    relative = str(path)
+                self.site_other.append(relative)
+        return super().finish()
 
 
 # --------------------------------------------------------------------------
@@ -1031,10 +1101,12 @@ def main(argv=None) -> int:
         prog="wagtail-to-toadshade",
         description="Export a Wagtail site's pages, read straight from its database, to Toadshade bundles.",
     )
-    parser.add_argument("content_root", help="directory to write bundles into")
+    parser.add_argument("root", metavar="ROOT",
+                        help="the tree root: bundles go under ROOT/content/, the manifest at ROOT/toadshade.json")
     parser.add_argument("--db", required=True,
                         help="sqlite:///path/to/db.sqlite3 or postgresql://user:pass@host/db "
                              "(password may come from WAGTAIL_DB_PASSWORD)")
+    add_layout_argument(parser)
     parser.add_argument("--media-dir", help="the project's MEDIA_ROOT; image files are copied from here")
     parser.add_argument("--media-url", default="/media/",
                         help="MEDIA_URL, used for files that are not under --media-dir (default /media/)")
@@ -1048,8 +1120,10 @@ def main(argv=None) -> int:
                         help="also export pages that are not live (their last saved content)")
     parser.add_argument("--image-table", default="wagtailimages_image",
                         help="the image model's table when the project uses a custom image model")
-    parser.add_argument("--site-dir", help="also write JSON sidecars here (site, menus, redirects, users, "
-                                           "groups, image tags, image library, revisions) for what no bundle holds")
+    parser.add_argument("--site-dir", nargs="?", const=True, metavar="DIR",
+                        help="also write JSON sidecars (site, menus, redirects, users, groups, image tags, "
+                             "image library, revisions) for what no bundle holds; into ROOT/_site/ "
+                             "when no DIR is given")
     parser.add_argument("--stop-after", type=int, help="stop after this many pages")
     parser.add_argument("--no-render", action="store_true", help="skip writing the {slug}.html previews")
     args = parser.parse_args(argv)
@@ -1063,7 +1137,9 @@ def main(argv=None) -> int:
     connection = connect(args.db)
     exporter = WagtailToToadshade(
         source=WagtailDatabase(connection, args.image_table),
-        content_root=args.content_root,
+        root=args.root,
+        layout=args.layout,
+        site_dir=args.site_dir,
         media_dir=args.media_dir,
         media_url=args.media_url,
         models=[m.strip() for m in args.models.split(",") if m.strip()] if args.models else None,
@@ -1071,17 +1147,18 @@ def main(argv=None) -> int:
         sections=pairs(args.sections),
         include_unpublished=args.include_unpublished,
         stop_after=args.stop_after,
+        image_table=args.image_table,
     )
+    exporter.command = command_line(parser.prog, argv)
 
     count = 0
     for path in exporter.export(render=not args.no_render):
         print(path)
         count += 1
-    print(f"\n{count} bundle(s) written to {Path(args.content_root)}", file=sys.stderr)
-    if args.site_dir:
-        written = write_site_sidecars(exporter.database, args.site_dir, args.media_dir, exporter.used_images)
-        for name, n in written.items():
-            print(f"{n:>5}  {Path(args.site_dir) / name}", file=sys.stderr)
+    print(f"\n{count} bundle(s) written to {exporter.content_root}; "
+          f"manifest at {exporter.root / 'toadshade.json'}", file=sys.stderr)
+    for name, n in (getattr(exporter, "sidecar_counts", None) or {}).items():
+        print(f"{n:>5}  _site/{name}", file=sys.stderr)
     return 0
 
 

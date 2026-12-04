@@ -1,13 +1,15 @@
 """Finding, loading and walking Toadshade bundles.
 
 A bundle is a directory named `{slug}` containing `{slug}.json`. That rule is
-the whole discovery mechanism — there is no manifest and no index, so a tree of
-bundles can be moved, split, or copied with ordinary file tools.
+the whole discovery mechanism, so a tree of bundles can be moved, split, or
+copied with ordinary file tools. The tree above the bundles (its manifest and
+derived index, SPEC §7a) lives in `tree.py` and is not needed to find them.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -18,6 +20,17 @@ SLUG_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 #: Matches the italic meta line in the Markdown layer, e.g.
 #: ``*id: `s2` · type: `section`*``
 MD_META_RE = re.compile(r"^\s*\*\s*id:\s*`([^`]+)`", re.MULTILINE)
+
+
+def is_bundle(path) -> bool:
+    """True when `path` is a directory holding a `{path.name}.json`. The name
+    is compared exactly: on a case-insensitive filesystem `TOADSHADE/` would
+    otherwise claim the tree's own `toadshade.json` as its bundle file."""
+    path = Path(path)
+    try:
+        return f"{path.name}.json" in os.listdir(path)
+    except (OSError, NotADirectoryError):
+        return False
 
 
 @dataclass
@@ -56,7 +69,7 @@ class Bundle:
     def load(cls, path) -> "Bundle":
         path = Path(path)
         json_path = path / f"{path.name}.json"
-        if not json_path.exists():
+        if not is_bundle(path):
             raise FileNotFoundError(f"{path} is not a bundle: no {path.name}.json")
         data = json.loads(json_path.read_text(encoding="utf-8"))
         return cls(path=path, data=data)
@@ -103,13 +116,13 @@ def find_bundles(root) -> Iterator[Bundle]:
     descend into a directory once it has been recognised.
     """
     root = Path(root)
-    if (root / f"{root.name}.json").exists():
+    if is_bundle(root):
         yield Bundle.load(root)
         return
     for child in sorted(p for p in root.rglob("*") if p.is_dir()):
-        if (child / f"{child.name}.json").exists():
+        if is_bundle(child):
             # Skip anything nested inside an already-recognised bundle.
-            if any((parent / f"{parent.name}.json").exists()
+            if any(is_bundle(parent)
                    for parent in child.parents if root in parent.parents or parent == root):
                 continue
             yield Bundle.load(child)

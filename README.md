@@ -4,13 +4,17 @@
 alongside, and a double-clickable HTML preview generated from the two.
 
 ```
-content/visit/trail-guide/
-├── trail-guide.md      ← what the page says      (a human writes this)
-├── trail-guide.json    ← what the page is        (an importer reads this)
-├── trail-guide.html    ← what a reviewer opens   (generated)
-└── assets/
-    ├── trailhead.jpg
-    └── boardwalk.jpg
+TOADSHADE/
+├── toadshade.json              ← where this tree came from   (the exporter writes this once)
+├── index.json                  ← what is in it               (derived; `toadshade index`)
+├── content/page/trail-guide/
+│   ├── trail-guide.md          ← what the page says          (a human writes this)
+│   ├── trail-guide.json        ← what the page is            (an importer reads this)
+│   ├── trail-guide.html        ← what a reviewer opens       (generated)
+│   └── assets/
+│       ├── trailhead.jpg
+│       └── boardwalk.jpg
+└── _site/schema.json           ← the source's content model
 ```
 
 No database. No hand-maintained index. No export step. The tree is
@@ -59,11 +63,16 @@ pip install "toadshade[schema]"
 ## Use
 
 ```bash
-toadshade list     content/          # show every bundle and its alias
-toadshade validate content/          # errors and warnings, exit 1 on error
-toadshade render   content/          # write {slug}.html next to each bundle
-toadshade new      content/ pricing  # scaffold an empty bundle
+toadshade list     TOADSHADE/          # show every bundle and its alias
+toadshade validate TOADSHADE/          # errors and warnings, exit 1 on error
+toadshade render   TOADSHADE/          # write {slug}.html next to each bundle, refresh index.json
+toadshade index    TOADSHADE/          # regenerate index.json from the bundles
+toadshade status   TOADSHADE/          # what changed since index.json was written; exit 1 on drift
+toadshade new      content/page pricing  # scaffold an empty bundle
 ```
+
+Every command takes a tree root (the folder with `toadshade.json` and
+`content/`), a bare directory of bundles as in 0.1, or a single bundle.
 
 Try it on the worked example in this repo:
 
@@ -133,14 +142,19 @@ Toadshade is a format, not a pipeline.
 Dogsheep's `X-to-sqlite` family, with the source-specific fetching kept
 separate from the bundle writing so the hard part stays reusable. The contract
 is in [`src/toadshade/importers/base.py`](src/toadshade/importers/base.py) and
-the rationale is in [docs/importers.md](docs/importers.md).
+the rationale is in [AMS/DOC/importers.md](AMS/DOC/importers.md).
 
 The first one is built:
 
 ```bash
 pip install "toadshade[apple-notes]"
-apple-notes-to-toadshade content/          # or: apple-notes-to-sqlite --dump | ... -
+apple-notes-to-toadshade TOADSHADE/        # or: apple-notes-to-sqlite --dump | ... -
 ```
+
+Every exporter writes a tree: bundles under `TOADSHADE/content/<type>/<slug>/`
+by content type (`--layout url` mirrors the URL tree instead), the manifest
+`toadshade.json`, the derived `index.json`, and `_site/schema.json` where the
+source's field configuration can be read (Drupal, Backdrop).
 
 `apple-notes-to-toadshade` is a port of Simon Willison's
 [`apple-notes-to-sqlite`](https://datasette.io/tools/apple-notes-to-sqlite).
@@ -155,7 +169,7 @@ config directory) and reuses the Drupal exporter's whole bundle layer:
 
 ```bash
 pip install "toadshade[backdrop]"
-backdrop-to-toadshade content/ --db mysql://user@host/db \
+backdrop-to-toadshade TOADSHADE/ --db mysql://user@host/db \
     --config-dir files/config_<hash>/active --files-dir files
 ```
 
@@ -164,15 +178,14 @@ nothing but the standard library, turning Gutenberg blocks, and the
 shortcodes of page-builder content, into components:
 
 ```bash
-wordpress-to-toadshade content/ export.xml --uploads-dir wp-content/uploads \
-    --sections post=blog --front-page 3712
+wordpress-to-toadshade TOADSHADE/ export.xml --uploads-dir wp-content/uploads --front-page 3712
 ```
 
 `pelican-to-toadshade` reads a Pelican static site's Markdown source and
 `pelicanconf.py`, standard library only, without importing Pelican:
 
 ```bash
-pelican-to-toadshade content/ ~/Sites/mysite --sections page=pages
+pelican-to-toadshade TOADSHADE/ ~/Sites/mysite
 pip install "toadshade[pelican]"      # optional: adds body_html via the markdown package
 ```
 
@@ -182,7 +195,7 @@ image originals from `MEDIA_ROOT`. StreamField blocks become one component
 each, typed by their block name; a page's own fields become an entry component:
 
 ```bash
-wagtail-to-toadshade content/ --db sqlite:///db.sqlite3 --media-dir media/ --site-dir _site/
+wagtail-to-toadshade TOADSHADE/ --db sqlite:///db.sqlite3 --media-dir media/ --site-dir
 ```
 
 **Out of Toadshade** — destination-side importers. The reference
@@ -224,12 +237,14 @@ the rationale, including why the package is called `destinations`, is in
 
 ## Status
 
-0.1 is the last complete version; [SPEC.md](SPEC.md) is a **0.2 draft**
-(2026-11-07) written after six real sites were exported in October 2026. 0.2
-adds a type-first layout, `parent`/`order`, `attached` comments (implemented
-for Drupal and Backdrop), a manifest and derived index, `_site/` for
-everything that is not a page, and a rule that nothing is dropped silently.
-Most of it is ahead of the code; SPEC §9 lists what remains. Markdown → JSON
+[SPEC.md](SPEC.md) is a **0.2 draft** (2026-11-07) written after six real
+sites were exported in October 2026. The code now writes 0.2: the type-first
+layout and `--layout url`, `type`/`parent`/`order`, `attached` comments
+(Drupal and Backdrop), the `toadshade.json` manifest with its gaps table, the
+derived `index.json` with `toadshade index` / `status`, the tree-level
+validator checks, `$raw` passthrough, and `_site/schema.json` for the Drupal
+family. Still ahead of the code: `_site/entities/`, the tree's own
+`index.html` / `README.md`, and the rest of SPEC §9. Markdown → JSON
 round-tripping is still the oldest gap.
 
 ## Prior art
@@ -237,7 +252,7 @@ round-tripping is still the oldest gap.
 Kirby, Grav and Hugo page bundles for file-per-page with colocated assets.
 Gutenberg's `block.json` and Markdoc for schema-validated component trees.
 Portable Text for a JSON document model. Dogsheep for the exporter family
-shape. Details and honest comparisons in [docs/prior-art.md](docs/prior-art.md).
+shape. Details and honest comparisons in [AMS/DOC/prior-art.md](AMS/DOC/prior-art.md).
 
 ## License
 
