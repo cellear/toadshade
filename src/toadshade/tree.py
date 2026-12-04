@@ -19,7 +19,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from .bundle import Bundle, find_bundles
+from .bundle import Bundle, find_bundles, is_bundle
 
 FORMAT_VERSION = "0.2"
 MANIFEST = "toadshade.json"
@@ -63,10 +63,10 @@ class Tree:
 
 def locate(path) -> Tree:
     path = Path(path)
-    if (path / f"{path.name}.json").exists():
-        return Tree(given=path, root=None, content=path, bundle=path)
-    if (path / MANIFEST).exists() or (path / "content").is_dir():
+    if read_manifest(path) is not None or (path / "content").is_dir():
         return Tree(given=path, root=path, content=path / "content")
+    if is_bundle(path):
+        return Tree(given=path, root=None, content=path, bundle=path)
     return Tree(given=path, root=None, content=path)
 
 
@@ -78,7 +78,11 @@ def read_manifest(base) -> dict | None:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    return data if isinstance(data, dict) else None
+    # A bundle named `toadshade` has a `toadshade.json` too; a manifest has
+    # no `slug` and does say what layout it was written in.
+    if not isinstance(data, dict) or "slug" in data:
+        return None
+    return data
 
 
 # -- the content hash ---------------------------------------------------------
