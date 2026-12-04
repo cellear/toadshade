@@ -1,0 +1,45 @@
+{
+  "toadshade": "0.2",
+  "slug": "home",
+  "type": "cs_page",
+  "title": "Home",
+  "alias": "/",
+  "components": [
+    {
+      "id": "s1",
+      "type": "cs_page",
+      "label": "Page",
+      "props": {
+        "title": "Home"
+      },
+      "slots": {
+        "main": [
+          {
+            "id": "s2",
+            "type": "image",
+            "props": {
+              "image": {
+                "$asset": "assets/campus.png",
+                "alt": "Campus, wide"
+              },
+              "width": 1,
+              "height": 1
+            }
+          },
+          {
+            "id": "s3",
+            "type": "text",
+            "props": {
+              "body_html": "<p>Hello.</p>",
+              "format": "html"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "meta": {
+    "source": "commonspot:page/100",
+    "status": 1
+  }
+}

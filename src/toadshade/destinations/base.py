@@ -62,10 +62,14 @@ def entity_kind(bundle: Bundle) -> str:
 
 
 def source_bundle(bundle: Bundle) -> str:
-    """The source system's bundle name: `gig` for `taxonomy_term-gig`."""
+    """The source system's bundle name: `meta.bundle`, else the bundle's
+    top-level `type` (SPEC 0.2), else `gig` for a `taxonomy_term-gig` top
+    component."""
     meta = bundle.data.get("meta") or {}
     if meta.get("bundle"):
         return str(meta["bundle"])
+    if bundle.data.get("type"):
+        return str(bundle.data["type"])
     components = bundle.data.get("components") or []
     if components:
         type_name = str(components[0].get("type", ""))
